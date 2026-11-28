@@ -1,0 +1,27 @@
+const { chromium } = require('playwright-core');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/usr/local/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
+  page.on('pageerror', e => console.log('PAGEERROR', e.message));
+  await page.goto('http://127.0.0.1:8899/', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1200);
+  if (await page.locator('#welcomeDialog[open]').count()) await page.click('#startBtn');
+  await page.click('.mode-tab[data-mode="execute"]');
+  await page.waitForTimeout(500);
+  console.log('board class:', await page.getAttribute('#board', 'class'));
+  console.log('status:', await page.textContent('#statusText'));
+  console.log('e2 piece:', await page.locator('.piece[data-square="e2"]').count());
+  await page.click('.sq[data-square="e2"]');
+  await page.waitForTimeout(200);
+  console.log('selected squares:', await page.locator('.sq.selected').evaluateAll(e => e.map(x => x.dataset.square)));
+  console.log('legal squares:', await page.locator('.sq.legal, .sq.legal-capture').evaluateAll(e => e.map(x => x.dataset.square)));
+  await page.click('.sq[data-square="e4"]');
+  await page.waitForTimeout(300);
+  console.log('status after:', await page.textContent('#statusText'));
+  console.log('log count:', await page.locator('.log').count());
+  console.log('piece e4:', await page.locator('.piece[data-square="e4"]').count());
+  console.log('piece e2:', await page.locator('.piece[data-square="e2"]').count());
+  console.log('panel:', (await page.textContent('#panelContent')).replace(/\s+/g, ' ').trim().slice(0, 300));
+  await page.screenshot({ path: '/tmp/opencode/debug-execute.png' });
+  await browser.close();
+})();

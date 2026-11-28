@@ -1,0 +1,13 @@
+{
+  "name": "trampas-de-apertura",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Laboratorio de trampas de apertura de ajedrez: aprende, ataca y defiéndete.",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "watch": "node tools/build.mjs --watch",
+    "validate": "node tools/validate.mjs && node tools/validate-openings.mjs",
+    "serve": "python3 -m http.server 8899 --bind 127.0.0.1"
+  },
+  "type": "module"
+}
