@@ -2221,3 +2221,373 @@ body.sidebar-collapsed .layout { --side-w: 0px; }
   .mode-tab { flex-direction: column; gap: 2px; font-size: 0.68rem; }
   .mode-tab svg { width: 16px; height: 16px; }
 }
+
+/* ============================================================
+   v4 — Legibilidad y aprovechamiento del espacio
+   Textos más grandes en toda la interfaz y columnas fluidas que
+   crecen con la pantalla; el tablero usa todo el alto útil.
+   ============================================================ */
+body { font-size: 16.5px; }
+.small { font-size: 0.86rem; }
+
+/* ---------- topbar ---------- */
+.topbar { padding: 12px clamp(16px, 1.8vw, 30px); }
+.brand { gap: 13px; }
+.brand-mark { width: 44px; height: 44px; border-radius: 11px; }
+.brand-mark img { width: 30px; height: 30px; }
+.brand-text strong { font-size: 1.3rem; }
+.brand-text small { font-size: 0.68rem; letter-spacing: 0.2em; }
+.xp-widget { width: 196px; padding: 6px 12px 8px; }
+.xp-top { font-size: 0.76rem; margin-bottom: 5px; }
+.xp-track { height: 6px; }
+.icon-btn { width: 40px; height: 40px; }
+.top-actions { gap: 9px; }
+
+/* ---------- layout fluido ---------- */
+.layout {
+  --side-w: clamp(296px, 19vw, 380px);
+  max-width: 2600px;
+  padding: 18px clamp(16px, 1.6vw, 32px) 48px;
+  grid-template-columns: var(--side-w) minmax(0, 1fr) clamp(392px, 26vw, 540px);
+  gap: clamp(16px, 1.4vw, 28px);
+}
+
+/* ---------- biblioteca ---------- */
+.view-switch { padding: 14px 16px 4px; gap: 8px; }
+.view-btn { padding: 11px 8px; font-size: 1.08rem; }
+.side-top { padding: 14px 16px 17px; gap: 13px; }
+.side-title { font-size: 0.7rem; }
+.side-title .icon-btn { width: 32px; height: 32px; }
+.side-progress { padding: 12px 14px; gap: 13px; }
+.ring { width: 52px; height: 52px; }
+.ring span { font-size: 0.72rem; }
+.side-progress-text strong { font-size: 1.02rem; }
+.side-progress-text span { font-size: 0.79rem; }
+.side-top .search { padding: 10px 12px; border-radius: 11px; }
+.side-top .search input { font-size: 0.92rem; }
+.side-top .search svg { width: 18px; height: 18px; }
+.side-top .chip { padding: 6px 12px; font-size: 0.8rem; }
+.side-top .pill { padding: 6px 11px; font-size: 0.78rem; }
+.side-row > span { font-size: 0.8rem; }
+.trap-list { padding: 11px 10px; }
+.trap-card { padding: 12px 11px; border-radius: 11px; gap: 10px; }
+.trap-num { font-size: 0.9rem; }
+.trap-name { font-size: 1.04rem; }
+.trap-sub { font-size: 0.79rem; margin-top: 5px; gap: 7px; }
+.pop-mark { font-size: 0.8rem; }
+.pip { width: 8px; height: 8px; }
+.open-count { font-size: 0.78rem; padding: 4px 7px; }
+.side-foot { padding: 12px 16px; font-size: 0.74rem; }
+
+/* ---------- escenario y tablero ---------- */
+.stage-head { padding: 0 2px 10px; gap: 14px; }
+.eyebrow { gap: 8px; font-size: 0.72rem; letter-spacing: 0.1em; }
+.badge { font-size: 0.7rem; padding: 3px 10px; }
+.stage-title h1 { margin: 9px 0 5px; font-size: clamp(2.15rem, 3vw, 2.85rem); }
+.stage-title p { font-size: 1rem; max-width: 66ch; }
+.stage-tools { padding: 5px; gap: 3px; border-radius: 13px; }
+.stage-tools .icon-btn { width: 42px; height: 42px; border-radius: 9px; }
+.stage-tools .icon-btn svg { width: 20px; height: 20px; }
+.status-bar { min-height: 30px; padding: 0 3px 10px; font-size: 0.92rem; }
+.status-dot { width: 8px; height: 8px; }
+.board-wrap { gap: 12px; }
+.eval-rail { flex-basis: 14px; width: 14px; }
+.board-shell { max-width: min(100%, calc(100dvh - 278px)); }
+.board-controls { padding-top: 16px; gap: 10px; }
+.ctrl-group { padding: 5px; gap: 3px; border-radius: 13px; }
+.ctrl-btn { height: 40px; min-width: 40px; padding: 0 12px; font-size: 0.88rem; border-radius: 9px; }
+.ctrl-label { font-size: 0.84rem; padding: 0 7px; }
+.board-controls > .ctrl-btn { height: 42px; padding: 0 18px; font-size: 0.9rem; border-radius: 11px; }
+.hint-line { font-size: 0.9rem; padding: 11px 14px; }
+
+/* ---------- panel ---------- */
+.mode-tabs { padding: 12px; gap: 7px; }
+.mode-tab { padding: 11px 8px; font-size: 1.04rem; gap: 7px; }
+.mode-tab svg { width: 18px; height: 18px; }
+.panel-content { padding: 22px 21px 20px; }
+.panel-foot { padding: 15px 21px; gap: 10px; }
+.panel-kicker { font-size: 0.72rem; letter-spacing: 0.16em; margin-bottom: 10px; }
+.panel-title { font-size: 1.42rem; margin-bottom: 8px; }
+.panel-text { font-size: 0.97rem; line-height: 1.6; }
+.annotation { padding: 16px 16px 16px 19px; margin-bottom: 15px; min-height: 86px; border-radius: 11px; }
+.annotation::before { width: 5px; top: 14px; bottom: 14px; }
+.annot-head { gap: 9px; margin-bottom: 7px; }
+.annot-move { font-size: 1.36rem; }
+.annot-badge { font-size: 0.7rem; padding: 3px 8px; }
+.annot-note { font-size: 0.98rem; line-height: 1.62; }
+.annot-turn { font-size: 0.7rem; }
+.idea { margin-top: 15px; padding: 16px 17px; border-radius: 13px; }
+.idea h4 { font-size: 0.72rem; letter-spacing: 0.15em; margin-bottom: 7px; }
+.idea p { font-size: 0.97rem; line-height: 1.62; }
+.move-list { margin-top: 8px; }
+.move-list-head { margin-bottom: 8px; }
+.move-list-head span { font-size: 0.7rem; }
+.mv-num { font-size: 0.9rem; padding-left: 4px; }
+.mv { min-height: 38px; padding: 6px 10px; font-size: 1rem; border-radius: 9px; gap: 6px; }
+.mv .v { font-size: 0.74rem; }
+.mv .mini-piece { width: 15px; height: 15px; }
+.finish-card { padding: 16px 17px; border-radius: 13px; margin-top: 15px; }
+.finish-card h4 { font-size: 0.74rem; margin-bottom: 6px; }
+.finish-card p { font-size: 0.97rem; line-height: 1.62; }
+.badge-row { margin-top: 14px; gap: 8px; }
+.seal { padding: 6px 12px; font-size: 0.78rem; }
+.mission { padding: 15px 16px; border-radius: 13px; margin-bottom: 14px; }
+.mission-row { gap: 11px; }
+.mission-icon { width: 42px; height: 42px; border-radius: 11px; }
+.mission-icon img { width: 28px; height: 28px; }
+.mission strong { font-size: 0.98rem; }
+.mission small { font-size: 0.84rem; margin-top: 2px; }
+.log { gap: 5px; margin-top: 12px; max-height: 210px; }
+.log-row { grid-template-columns: 34px 58px 1fr; gap: 8px; font-size: 0.86rem; padding: 5px 3px; }
+.log-num { font-size: 0.76rem; }
+.log-note { font-size: 0.8rem; line-height: 1.45; }
+.var-chips { gap: 7px; margin-bottom: 14px; }
+.var-chip { padding: 7px 13px; font-size: 0.84rem; }
+.var-chip .tick { font-size: 0.72rem; }
+.practice-side-wrap { gap: 10px; margin-bottom: 13px; }
+.practice-side-wrap > span { font-size: 0.7rem; }
+.practice-side { padding: 4px; }
+.side-btn { padding: 7px 13px; font-size: 0.83rem; border-radius: 8px; }
+.about-opening { margin: 15px 0; border-radius: 13px; }
+.about-opening summary { padding: 13px 15px; font-size: 0.9rem; }
+.about-opening .about-body { padding: 0 15px 15px; }
+.about-opening p { font-size: 0.9rem; line-height: 1.6; }
+.about-opening h5 { font-size: 0.7rem; margin: 13px 0 6px; }
+.about-opening ul { font-size: 0.87rem; gap: 5px; line-height: 1.5; }
+.about-opening .about-key { font-size: 0.88rem; padding-left: 11px; margin: 10px 0; }
+.about-opening .about-structure { font-size: 0.82rem; margin-top: 11px; }
+.quiz-card { padding: 15px 16px; margin: 12px 0 14px; }
+.quiz-label { font-size: 0.7rem; }
+.quiz-san { font-size: 1.32rem; }
+.quiz-card p { font-size: 0.95rem; line-height: 1.55; }
+.attempt-row { font-size: 0.82rem; }
+
+/* ---------- botones ---------- */
+.btn { padding: 11px 19px; font-size: 0.9rem; border-radius: 11px; }
+.btn.sm { padding: 8px 14px; font-size: 0.84rem; border-radius: 9px; }
+.btn.ghost.sm { padding: 8px 13px; }
+
+/* ---------- datos de Lichess ---------- */
+.ls-card { margin-top: 17px; padding: 16px 15px 13px; border-radius: 13px; }
+.ls-head { margin-bottom: 12px; }
+.ls-title { font-size: 0.74rem; gap: 8px; }
+.ls-mark { width: 25px; height: 25px; font-size: 16px; }
+.ls-fresh { font-size: 0.72rem; }
+.ls-source { gap: 9px; margin-bottom: 12px; }
+.ls-source > span { font-size: 0.68rem; }
+select, .ls-token-row input, .pgn-text, .field input, .field select, .engine-field select { padding: 8px 10px; font-size: 0.88rem; border-radius: 9px; }
+.ls-origin { font-size: 0.78rem; margin-bottom: 10px; }
+.ls-origin a { font-size: 0.78rem; }
+.ls-stats-head { font-size: 0.86rem; margin-bottom: 8px; }
+.wdl-bar { height: 9px; }
+.wdl-legend { font-size: 0.8rem; gap: 5px 14px; margin-top: 8px; }
+.ls-sub { font-size: 0.68rem; letter-spacing: 0.1em; }
+.ls-legend { font-size: 0.66rem; }
+.ls-moves { margin-top: 13px; }
+.ls-moves > .ls-sub { margin-bottom: 7px; }
+.ls-mv { grid-template-columns: 96px 48px minmax(0, 1fr); gap: 9px; padding: 7px 9px; font-size: 0.9rem; border-radius: 9px; }
+.ls-mv-san { gap: 6px; }
+.ls-mv-san em { font-size: 0.56rem; padding: 1px 4px; }
+.ls-mv-share { font-size: 0.82rem; }
+.ls-mv-res { height: 8px; }
+.ls-note { font-size: 0.9rem; line-height: 1.55; margin: 9px 0 2px; }
+.ls-thermo { margin: 12px 0 4px; padding: 13px 14px; border-radius: 11px; }
+.ls-thermo-main { gap: 10px; }
+.ls-thermo-fire { font-size: 1.25rem; }
+.ls-thermo-main strong { font-size: 1.65rem; margin-right: 7px; }
+.ls-thermo-main div span { font-size: 0.92rem; line-height: 1.5; }
+.ls-thermo-safe { gap: 6px; margin-top: 10px; }
+.safe-pill { padding: 4px 10px; font-size: 0.8rem; }
+.ls-eval { margin-top: 14px; padding-top: 13px; }
+.ls-eval-head { margin-bottom: 8px; }
+.ls-eval-score, .engine-eval-score { font-size: 1.18rem; }
+.eval-track { height: 9px; }
+.ls-eval-pv { font-size: 0.84rem; margin-top: 8px; line-height: 1.5; }
+.ls-eval.missing { font-size: 0.86rem; }
+.ls-games { margin-top: 13px; }
+.ls-games > .ls-sub { margin-bottom: 6px; }
+.ls-game { gap: 8px; padding: 6px 8px; font-size: 0.82rem; border-radius: 8px; }
+.ls-game-p small { font-size: 0.74rem; }
+.ls-game-r { font-size: 0.78rem; padding: 1px 6px; }
+.ls-game-y { font-size: 0.72rem; width: 34px; }
+.ls-foot { margin-top: 13px; padding-top: 11px; font-size: 0.74rem; }
+.ls-loading { font-size: 0.88rem; padding: 12px 2px; }
+.ls-error { font-size: 0.88rem; padding: 11px 12px; line-height: 1.55; }
+.ls-token-box { padding: 13px 14px; border-radius: 11px; }
+.ls-token-box p { font-size: 0.88rem; line-height: 1.55; margin-bottom: 10px; }
+.ls-token-row { gap: 8px; margin-bottom: 10px; }
+.ls-token-manage { font-size: 0.74rem; margin-top: 10px; }
+
+/* ---------- diálogos ---------- */
+.dialog-lead { font-size: 0.95rem; line-height: 1.6; }
+.dialog-kicker { font-size: 0.7rem; }
+.dialog h2 { font-size: 1.85rem; }
+.how-list { gap: 16px; }
+.how-icon { width: 32px; height: 32px; font-size: 0.88rem; }
+.how-item strong { font-size: 1rem; }
+.how-item p { font-size: 0.92rem; line-height: 1.58; }
+.xp-explain { font-size: 0.82rem; padding: 12px 14px; gap: 9px; }
+.shortcuts { font-size: 0.84rem; gap: 16px; }
+kbd { font-size: 0.76rem; padding: 2px 7px; }
+.credits { font-size: 0.8rem; line-height: 1.6; }
+.welcome-lead { font-size: 0.97rem; line-height: 1.65; }
+.welcome-mode { padding: 15px 10px 13px; }
+.welcome-mode strong { font-size: 0.92rem; }
+.welcome-mode small { font-size: 0.8rem; }
+.radar-tabs { padding: 5px; margin-bottom: 16px; }
+.radar-tab { padding: 11px 10px; font-size: 1rem; }
+.radar-form { gap: 11px; margin-bottom: 13px; }
+.field > span { font-size: 0.68rem; }
+.pgn-drop { padding: 14px; margin-bottom: 11px; gap: 12px; }
+.pgn-text { font-size: 0.82rem; line-height: 1.55; min-height: 126px; margin-bottom: 12px; }
+.radar-status { font-size: 0.88rem; margin-top: 14px; }
+.radar-summary { gap: 10px; margin-bottom: 16px; }
+.radar-summary > div { padding: 14px 12px; border-radius: 12px; }
+.radar-summary strong { font-size: 1.85rem; }
+.radar-summary span { font-size: 0.8rem; }
+.radar-h { font-size: 0.76rem; margin: 20px 0 10px; }
+.radar-grid { gap: 11px; }
+.radar-card { padding: 15px; border-radius: 13px; gap: 10px; }
+.radar-card-kicker { font-size: 0.68rem; }
+.radar-card h4 { font-size: 1.2rem; }
+.radar-pill { font-size: 0.74rem; padding: 3px 9px; }
+.radar-tip { font-size: 0.88rem; line-height: 1.55; }
+.radar-game { padding: 6px 8px; font-size: 0.82rem; gap: 8px; }
+.radar-game-res { font-size: 0.78rem; }
+.radar-game-date { font-size: 0.74rem; }
+.radar-wdl { font-size: 0.78rem; gap: 5px; }
+.radar-wdl span { padding: 3px 8px; }
+.radar-empty { padding: 17px; font-size: 0.9rem; line-height: 1.55; }
+.radar-note { font-size: 0.8rem; }
+.radar-details summary { font-size: 0.88rem; }
+.radar-game-row { padding: 7px 8px; font-size: 0.84rem; gap: 10px; }
+.rg-res { width: 40px; font-size: 0.78rem; }
+.rg-tag { font-size: 0.7rem; padding: 2px 7px; }
+.live-block { padding: 15px; border-radius: 13px; }
+.live-block-head { margin-bottom: 12px; }
+.live-block-head h3 { font-size: 1.28rem; }
+.live-block-head a { font-size: 0.82rem; }
+.chip-static { font-size: 0.76rem; padding: 4px 9px; }
+.theme-tag { font-size: 0.76rem; padding: 4px 9px; }
+.tv-chip { font-size: 0.78rem; padding: 5px 9px; }
+.tv-channel { font-size: 0.66rem; }
+.broadcast-row { padding: 9px 11px; font-size: 0.86rem; }
+.broadcast-tc { font-size: 0.76rem; }
+.engine-status { font-size: 0.9rem; padding: 11px 13px; }
+.engine-field { font-size: 0.82rem; }
+.engine-field > span { font-size: 0.7rem; }
+.engine-moves { font-size: 0.86rem; padding: 11px 12px; max-height: 140px; }
+.result-kicker { font-size: 0.7rem; }
+.result-title { font-size: 1.65rem; }
+.result-text { font-size: 0.9rem; line-height: 1.6; }
+.result-xp { font-size: 0.8rem; padding: 5px 12px; }
+.result-actions .btn { font-size: 0.84rem; }
+.toast { font-size: 0.88rem; padding: 11px 18px; }
+
+/* ---------- responsive v4 ---------- */
+@media (max-width: 1499px) {
+  .layout { --side-w: 286px; grid-template-columns: var(--side-w) minmax(0, 1fr) 380px; gap: 14px; padding: 14px 16px 44px; }
+  .brand-text small { display: none; }
+}
+@media (max-width: 1200px) {
+  .layout { --side-w: 262px; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-areas: "side stage" "side panel"; gap: 16px; }
+  .board-shell { max-width: min(100%, calc(100dvh - 258px)); }
+}
+@media (max-width: 980px) {
+  .layout { --side-w: 244px; grid-template-columns: var(--side-w) minmax(0, 1fr); gap: 14px; padding: 14px 14px 44px; }
+}
+@media (min-width: 861px) and (max-height: 1099px) {
+  .stage-title p { display: none; }
+  .stage-head { padding-bottom: 7px; }
+  .stage-title h1 { margin: 6px 0 0; font-size: clamp(1.95rem, 2.7vw, 2.5rem); }
+  .status-bar { min-height: 26px; padding-bottom: 6px; }
+  .stage-tools .icon-btn { width: 38px; height: 38px; }
+  .board-shell { max-width: min(100%, calc(100dvh - 262px)); }
+}
+@media (min-width: 1201px) and (max-width: 1400px) {
+  .stage-head { gap: 8px; }
+  .eyebrow { font-size: 0.64rem; gap: 5px; letter-spacing: 0.08em; }
+  .eyebrow .badge { font-size: 0.62rem; padding: 2px 7px; }
+  .eyebrow .stars { font-size: 0.64rem; }
+  .stage-tools { padding: 4px; gap: 2px; }
+  .stage-tools .icon-btn { width: 34px; height: 34px; }
+  .stage-tools .icon-btn svg { width: 17px; height: 17px; }
+}
+@media (max-width: 860px) {
+  body { font-size: 16px; }
+  .small { font-size: 0.82rem; }
+  .topbar { padding: 10px 14px; gap: 8px; }
+  .brand-mark { width: 38px; height: 38px; }
+  .brand-mark img { width: 26px; height: 26px; }
+  .brand-text strong { font-size: 1.12rem; }
+  .xp-widget { width: 132px; padding: 5px 9px 7px; }
+  .xp-top { font-size: 0.68rem; }
+  .top-actions { gap: 6px; }
+  .topbar .icon-btn { width: 36px; height: 36px; }
+  .layout { display: block; padding: 12px 12px 44px; }
+  .stage-head { padding-bottom: 8px; }
+  .eyebrow { font-size: 0.68rem; }
+  .badge { font-size: 0.66rem; padding: 3px 9px; }
+  .stage-title h1 { font-size: 1.9rem; }
+  .stage-title p { font-size: 0.92rem; }
+  .stage-tools { gap: 4px; padding: 3px; }
+  .stage-tools .icon-btn { width: 36px; height: 36px; }
+  .status-bar { font-size: 0.84rem; padding-bottom: 8px; }
+  .board-wrap { gap: 0; }
+  .eval-rail { display: none; }
+  .board-shell { max-width: min(100%, calc(100dvh - 214px)); margin: 0 auto; }
+  .board-controls { padding-top: 14px; }
+  .ctrl-btn { height: 38px; font-size: 0.84rem; }
+  .board-controls > .ctrl-btn { height: 40px; padding: 0 16px; }
+  .mode-tabs { padding: 10px; gap: 6px; }
+  .mode-tab { padding: 10px 4px; font-size: 0.9rem; gap: 6px; }
+  .mode-tab svg { width: 17px; height: 17px; }
+  .panel-content { padding: 17px 15px 15px; }
+  .panel-foot { padding: 12px 15px; }
+  .annotation { padding: 15px 14px 15px 17px; }
+  .annot-note, .idea p, .finish-card p { font-size: 0.95rem; }
+  .mv { min-height: 36px; font-size: 0.97rem; }
+  .trap-name { font-size: 1.02rem; }
+  .trap-sub { font-size: 0.76rem; }
+  .btn { padding: 10px 16px; font-size: 0.87rem; }
+  .btn.sm { padding: 8px 13px; font-size: 0.82rem; }
+  .ls-mv { grid-template-columns: 92px 46px minmax(0, 1fr); font-size: 0.87rem; }
+  .radar-grid { grid-template-columns: 1fr; }
+  .daily-puzzle { grid-template-columns: 148px minmax(0, 1fr); }
+  .daily-board { width: 148px; }
+  .engine-body { grid-template-columns: 1fr; }
+  .engine-board-shell { max-width: 500px; margin: 0 auto; }
+}
+@media (max-width: 420px) {
+  .topbar { padding: 8px 10px; }
+  .brand-text strong { font-size: 1.05rem; }
+  .xp-widget { width: 100px; padding: 4px 8px 6px; }
+  .xp-top { font-size: 0.62rem; }
+  .topbar .icon-btn { width: 33px; height: 33px; }
+  .stage-title h1 { font-size: 1.62rem; }
+  .stage-title p { font-size: 0.9rem; }
+  .stage-tools { gap: 3px; padding: 2px; }
+  .stage-tools .icon-btn { width: 34px; height: 34px; }
+  .stage-tools .icon-btn svg { width: 17px; height: 17px; }
+  .mode-tab { flex-direction: column; gap: 3px; font-size: 0.78rem; padding: 9px 4px; }
+  .mode-tab svg { width: 17px; height: 17px; }
+  .board-controls > .ctrl-btn { padding: 0 13px; font-size: 0.82rem; height: 38px; }
+  .ctrl-btn { height: 36px; min-width: 36px; padding: 0 10px; font-size: 0.82rem; }
+  .panel-content { padding: 16px 14px 14px; }
+  .panel-foot { padding: 11px 14px; }
+  .daily-puzzle { grid-template-columns: 1fr; }
+  .daily-board { width: min(240px, 74vw); margin: 0 auto; }
+  .radar-summary { gap: 7px; }
+  .radar-summary strong { font-size: 1.4rem; }
+  .radar-summary span { font-size: 0.74rem; }
+  .radar-form { grid-template-columns: 1fr 1fr; }
+  .radar-form .field:first-child { grid-column: 1 / -1; }
+  .rg-tags { display: none; }
+  .tv-frame-wrap { aspect-ratio: 4 / 5; }
+  .ls-thermo-main strong { font-size: 1.45rem; }
+  .ls-thermo-main div span { font-size: 0.86rem; }
+  .annot-move { font-size: 1.22rem; }
+  .dialog-head { padding: 20px 18px 0; }
+  .dialog-body { padding: 16px 18px 6px; }
+  .dialog-foot { padding: 14px 18px 18px; }
+}
