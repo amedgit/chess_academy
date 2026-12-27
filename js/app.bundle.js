@@ -58,14 +58,14 @@
     C.prototype = parent.prototype;
     child.prototype = new C();
   }
-  function peg$SyntaxError(message, expected, found, location) {
+  function peg$SyntaxError(message, expected, found, location2) {
     var self = Error.call(this, message);
     if (Object.setPrototypeOf) {
       Object.setPrototypeOf(self, peg$SyntaxError.prototype);
     }
     self.expected = expected;
     self.found = found;
-    self.location = location;
+    self.location = location2;
     self.name = "SyntaxError";
     return self;
   }
@@ -364,12 +364,12 @@
       }
       peg$maxFailExpected.push(expected);
     }
-    function peg$buildStructuredError(expected, found, location) {
+    function peg$buildStructuredError(expected, found, location2) {
       return new peg$SyntaxError(
         peg$SyntaxError.buildMessage(expected, found),
         expected,
         found,
-        location
+        location2
       );
     }
     function peg$parsepgn() {
@@ -6045,6 +6045,767 @@
     }
   };
 
+  // js/lichess.js
+  var DATA = typeof window !== "undefined" && window.LICHESS_DATA || { v: 1, generatedAt: null, positions: {} };
+  var LICHESS_EXPLORER_API = "https://explorer.lichess.ovh/lichess";
+  var ANALYZE_BASE = "https://lichess.org/analysis/";
+  var analysisUrl = (fen) => `${ANALYZE_BASE}${String(fen).replace(/ /g, "_")}`;
+  var gameUrl = (id) => `https://lichess.org/${id}`;
+  var puzzleUrl = "https://lichess.org/training/daily";
+  var tvEmbedUrl = "https://lichess.org/tv/frame?theme=brown&bg=dark&lang=es";
+  var broadcastsUrl = "https://lichess.org/broadcasts";
+  var tokenCreateUrl = "https://lichess.org/account/oauth/token/create";
+  var DATA_GENERATED_AT = DATA.generatedAt || null;
+  var DATA_POSITION_COUNT = Object.keys(DATA.positions || {}).length;
+  var LI_LEVELS = [
+    { id: "masters", label: "Maestros \xB7 sin cuenta", ratings: null, token: false },
+    { id: "all", label: "Lichess \xB7 todos los niveles", ratings: "", token: true },
+    { id: "low", label: "Lichess \xB7 \u2264 1400", ratings: "1000,1200,1400", token: true },
+    { id: "mid", label: "Lichess \xB7 1600\u20131800", ratings: "1600,1800", token: true },
+    { id: "high", label: "Lichess \xB7 2000", ratings: "2000", token: true },
+    { id: "top", label: "Lichess \xB7 \u2265 2200", ratings: "2200,2500", token: true }
+  ];
+  var levelById = (id) => LI_LEVELS.find((l) => l.id === id) || LI_LEVELS[0];
+  var LichessError = class extends Error {
+    constructor(code, message) {
+      super(message);
+      this.name = "LichessError";
+      this.code = code;
+    }
+  };
+  var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function lsGet(key) {
+    try {
+      return JSON.parse(localStorage.getItem(key) || "null");
+    } catch {
+      return null;
+    }
+  }
+  function lsSet(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+    }
+  }
+  async function request(url, { headers = {}, timeout = 15e3, allow404 = false } = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+    try {
+      const res = await fetch(url, { headers, signal: ctrl.signal, cache: "no-store" });
+      if (res.status === 404 && allow404) return null;
+      if (res.status === 429) {
+        throw new LichessError("rate", "Lichess ha limitado las peticiones. Espera unos segundos e int\xE9ntalo de nuevo.");
+      }
+      if (!res.ok) throw new LichessError("http", `Lichess respondi\xF3 con un error (${res.status}).`);
+      return await res.json();
+    } catch (err) {
+      if (err instanceof LichessError) throw err;
+      if (err?.name === "AbortError") throw new LichessError("timeout", "Lichess tard\xF3 demasiado en responder.");
+      throw new LichessError("network", "No se pudo conectar con Lichess. \xBFSin conexi\xF3n?");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function hydrateMasters(m) {
+    if (!m) return null;
+    if (Array.isArray(m.mv?.[0])) {
+      return {
+        w: m.w,
+        d: m.d,
+        b: m.b,
+        mv: m.mv.map((a) => ({ san: a[0], uci: a[1], w: a[2], d: a[3], b: a[4], avg: 0 })),
+        tg: (m.tg || []).map((a) => ({
+          id: a[0],
+          winner: a[1],
+          white: a[2],
+          whiteRating: a[3],
+          black: a[4],
+          blackRating: a[5],
+          year: a[6]
+        }))
+      };
+    }
+    return m;
+  }
+  function getNode(fen) {
+    const node2 = DATA.positions?.[fen];
+    if (!node2) return null;
+    if (!node2._hydrated) {
+      node2._hydrated = true;
+      if (node2.m) node2.m = hydrateMasters(node2.m);
+    }
+    return node2;
+  }
+  function trimExplorer(raw) {
+    if (!raw) return null;
+    const w = raw.white || 0;
+    const d = raw.draws || 0;
+    const b = raw.black || 0;
+    const mv = (raw.moves || []).slice(0, 6).map((m) => ({
+      san: m.san,
+      uci: m.uci,
+      w: m.white || 0,
+      d: m.draws || 0,
+      b: m.black || 0,
+      avg: m.averageRating || 0
+    }));
+    const tg = (raw.topGames || []).slice(0, 3).map((g) => ({
+      id: g.id,
+      winner: g.winner || "draw",
+      white: g.white?.name || "?",
+      whiteRating: g.white?.rating || 0,
+      black: g.black?.name || "?",
+      blackRating: g.black?.rating || 0,
+      year: g.year || null
+    }));
+    return { w, d, b, mv, tg };
+  }
+  function statsOf(exp) {
+    if (!exp) return { total: 0, w: 0, d: 0, b: 0, wPct: 0, dPct: 0, bPct: 0 };
+    const total = exp.w + exp.d + exp.b;
+    const pct = (n) => total ? n / total * 100 : 0;
+    return { total, w: exp.w, d: exp.d, b: exp.b, wPct: pct(exp.w), dPct: pct(exp.d), bPct: pct(exp.b) };
+  }
+  function moveStats(exp, san) {
+    const s = statsOf(exp);
+    const mv = exp?.mv?.find((m) => m.san === san);
+    if (!mv || !s.total) return { found: false, count: 0, pct: 0, wPct: 0, dPct: 0, bPct: 0 };
+    return {
+      found: true,
+      count: mv.w + mv.d + mv.b,
+      pct: (mv.w + mv.d + mv.b) / s.total * 100,
+      wPct: s.total ? mv.w / s.total * 100 : 0,
+      dPct: s.total ? mv.d / s.total * 100 : 0,
+      bPct: s.total ? mv.b / s.total * 100 : 0
+    };
+  }
+  var X_CACHE_PREFIX = "trampas-ls-x-v1:";
+  var X_TTL = 12 * 60 * 60 * 1e3;
+  var xMem = /* @__PURE__ */ new Map();
+  var xPending = /* @__PURE__ */ new Map();
+  var xChain = Promise.resolve();
+  var xLastStart = 0;
+  async function queryLichessExplorer({ fen, ratings = "", token }) {
+    if (!token) throw new LichessError("token", "Necesitas un token personal de Lichess para usar esta base de datos.");
+    const cacheKey = `${ratings || "all"}|${fen}`;
+    const now = Date.now();
+    const mem = xMem.get(cacheKey);
+    if (mem && now - mem.at < X_TTL) return mem.value;
+    const stored = lsGet(X_CACHE_PREFIX + cacheKey);
+    if (stored && now - stored.at < X_TTL) {
+      xMem.set(cacheKey, stored);
+      return stored.value;
+    }
+    if (xPending.has(cacheKey)) return xPending.get(cacheKey);
+    const run = async () => {
+      const wait = Math.max(0, 3100 - (Date.now() - xLastStart));
+      if (wait) await sleep(wait);
+      xLastStart = Date.now();
+      const params = new URLSearchParams({ fen, speeds: "bullet,blitz,rapid,classical", moves: "6", topGames: "3" });
+      if (ratings) params.set("ratings", ratings);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2e4);
+      try {
+        const res = await fetch(`${LICHESS_EXPLORER_API}?${params}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+          signal: ctrl.signal,
+          cache: "no-store"
+        });
+        if (res.status === 401 || res.status === 403) {
+          throw new LichessError("token", "El token de Lichess no es v\xE1lido o ha caducado.");
+        }
+        if (res.status === 429) {
+          throw new LichessError("rate", "L\xEDmite del explorador alcanzado (20 peticiones/minuto). Espera un momento.");
+        }
+        if (!res.ok) throw new LichessError("http", `El explorador de Lichess respondi\xF3 ${res.status}.`);
+        const exp = trimExplorer(await res.json());
+        const entry = { at: Date.now(), value: exp };
+        xMem.set(cacheKey, entry);
+        lsSet(X_CACHE_PREFIX + cacheKey, entry);
+        return exp;
+      } catch (err) {
+        if (err instanceof LichessError) throw err;
+        if (err?.name === "AbortError") throw new LichessError("timeout", "El explorador de Lichess tard\xF3 demasiado.");
+        throw new LichessError("network", "No se pudo conectar con el explorador de Lichess.");
+      } finally {
+        clearTimeout(timer);
+        xPending.delete(cacheKey);
+      }
+    };
+    const p = xChain.then(run, run);
+    xChain = p.catch(() => {
+    });
+    xPending.set(cacheKey, p);
+    return p;
+  }
+  function evalInfo(e) {
+    if (!e) return null;
+    const mate = typeof e.mate === "number";
+    const cp = typeof e.cp === "number" ? e.cp : null;
+    let whitePct = 50;
+    let text = "";
+    if (mate) {
+      whitePct = e.mate > 0 ? 97 : 3;
+      text = `${e.mate > 0 ? "+" : "\u2212"}M${Math.abs(e.mate)}`;
+    } else if (cp !== null) {
+      whitePct = 50 + 50 * Math.tanh(cp / 400);
+      text = `${cp > 0 ? "+" : cp < 0 ? "\u2212" : ""}${(Math.abs(cp) / 100).toFixed(2)}`;
+    }
+    const side = mate ? e.mate > 0 ? "white" : "black" : (cp ?? 0) > 25 ? "white" : (cp ?? 0) < -25 ? "black" : "equal";
+    return { mate, cp, text, whitePct, side };
+  }
+  function pvToSan(fen, pvUci) {
+    const game = new Chess();
+    try {
+      game.load(fen);
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const uci of String(pvUci || "").split(" ").filter(Boolean)) {
+      try {
+        const mv = game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+        if (!mv) break;
+        out.push(mv.san);
+      } catch {
+        break;
+      }
+    }
+    return out;
+  }
+  var DAILY_KEY = "trampas-ls-daily-v1";
+  async function fetchDailyPuzzle() {
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    try {
+      const raw = await request("https://lichess.org/api/puzzle/daily", { timeout: 12e3 });
+      const puzzle = {
+        date: today,
+        id: raw.puzzle?.id || "",
+        rating: raw.puzzle?.rating || 0,
+        plays: raw.puzzle?.plays || 0,
+        themes: raw.puzzle?.themes || [],
+        fen: raw.puzzle?.fen || "",
+        lastMove: raw.puzzle?.lastMove || "",
+        solution: raw.puzzle?.solution || [],
+        gameId: raw.game?.id || ""
+      };
+      lsSet(DAILY_KEY, { at: Date.now(), value: puzzle });
+      return { ...puzzle, stale: false };
+    } catch (err) {
+      const cached = lsGet(DAILY_KEY);
+      if (cached?.value) return { ...cached.value, stale: true };
+      throw err;
+    }
+  }
+  function normalizeLichessGame(g) {
+    return {
+      id: g.id,
+      url: g.id ? gameUrl(g.id) : "",
+      white: g.players?.white?.user?.name || "An\xF3nimo",
+      black: g.players?.black?.user?.name || "An\xF3nimo",
+      whiteRating: g.players?.white?.rating || 0,
+      blackRating: g.players?.black?.rating || 0,
+      result: g.winner === "white" ? "1-0" : g.winner === "black" ? "0-1" : "1/2-1/2",
+      speed: g.speed || "",
+      createdAt: g.createdAt || null,
+      moves: typeof g.moves === "string" ? g.moves.split(" ").filter(Boolean) : [],
+      source: "lichess",
+      variant: g.variant || "standard"
+    };
+  }
+  async function fetchUserGames(username, { max = 50, perf = "bullet,blitz,rapid" } = {}) {
+    const user = String(username || "").trim();
+    if (!/^[A-Za-z0-9_-]{2,30}$/.test(user)) {
+      throw new LichessError("invalid", "Escribe un usuario v\xE1lido de Lichess (letras, n\xFAmeros, _ o -).");
+    }
+    const params = new URLSearchParams({
+      max: String(max),
+      rated: "true",
+      clocks: "false",
+      evals: "false",
+      opening: "false"
+    });
+    if (perf) params.set("perfType", perf);
+    const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?${params}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25e3);
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: "application/x-ndjson" },
+        signal: ctrl.signal,
+        cache: "no-store"
+      });
+      if (res.status === 404) {
+        throw new LichessError("notfound", `No se encontr\xF3 el usuario \xAB${user}\xBB en Lichess, o Lichess no permiti\xF3 la consulta desde este navegador.`);
+      }
+      if (res.status === 429) throw new LichessError("rate", "Lichess ha limitado las peticiones. Espera unos segundos.");
+      if (!res.ok) throw new LichessError("http", `Lichess respondi\xF3 con un error (${res.status}).`);
+      const text = await res.text();
+      const games = [];
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const g = JSON.parse(line);
+          if (g && g.id && (!g.variant || g.variant === "standard")) games.push(normalizeLichessGame(g));
+        } catch {
+        }
+      }
+      return { games, user };
+    } catch (err) {
+      if (err instanceof LichessError) throw err;
+      if (err?.name === "AbortError") throw new LichessError("timeout", "Lichess tard\xF3 demasiado en responder.");
+      throw new LichessError("network", "No se pudo conectar con Lichess. \xBFSin conexi\xF3n?");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function fetchTvChannels() {
+    const raw = await request("https://lichess.org/api/tv/channels", { timeout: 12e3 });
+    return Object.entries(raw || {}).filter(([, v]) => v && v.gameId).map(([channel, v]) => ({
+      channel,
+      user: v.user?.name || "?",
+      title: v.user?.title || "",
+      rating: v.rating || 0,
+      gameId: v.gameId,
+      color: v.color || ""
+    }));
+  }
+  async function fetchTopBroadcasts() {
+    const raw = await request("https://lichess.org/api/broadcast/top?nb=4", { timeout: 12e3 });
+    return (raw?.active || []).slice(0, 4).map((b) => ({
+      id: b.tour?.id || "",
+      name: b.tour?.name || "Retransmisi\xF3n",
+      slug: b.tour?.slug || "",
+      tc: b.tour?.info?.tc || "",
+      url: b.tour?.id ? `https://lichess.org/broadcast/${b.tour.slug}/${b.tour.id}` : broadcastsUrl
+    }));
+  }
+  function formatDateTime(iso) {
+    if (!iso) return "\u2014";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "\u2014";
+    return d.toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+  }
+  function timeAgo(iso) {
+    if (!iso) return "";
+    const then = new Date(iso).getTime();
+    if (Number.isNaN(then)) return "";
+    const days = Math.floor((Date.now() - then) / 864e5);
+    if (days <= 0) return "hoy";
+    if (days === 1) return "ayer";
+    if (days < 30) return `hace ${days} d\xEDas`;
+    const months = Math.floor(days / 30);
+    if (months < 12) return `hace ${months} ${months === 1 ? "mes" : "meses"}`;
+    const years = Math.floor(days / 365);
+    return `hace ${years} ${years === 1 ? "a\xF1o" : "a\xF1os"}`;
+  }
+  var fmtNum = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+  var fmtPct = (n) => `${n >= 10 ? Math.round(n) : n >= 1 ? n.toFixed(1) : n > 0 ? "<1" : "0"}%`;
+  function miniBoardHTML(fen, { lastMove = "", orientation = "white" } = {}) {
+    const rows = String(fen || "").split(" ")[0].split("/");
+    const board2 = [];
+    for (const row of rows) {
+      const line = [];
+      for (const ch of row) {
+        if (ch >= "1" && ch <= "8") for (let i = 0; i < Number(ch); i++) line.push(null);
+        else line.push(ch);
+      }
+      board2.push(line);
+    }
+    if (board2.length !== 8) return '<div class="mini-board empty"></div>';
+    const lastFrom = lastMove.slice(0, 2);
+    const lastTo = lastMove.slice(2, 4);
+    const files = "abcdefgh";
+    let html = `<div class="mini-board" role="img" aria-label="Posici\xF3n de ajedrez">`;
+    const rowOrder = orientation === "white" ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
+    const colOrder = orientation === "white" ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
+    for (const r of rowOrder) {
+      for (const c of colOrder) {
+        const sq = files[c] + (8 - r);
+        const piece = board2[r]?.[c];
+        const dark = (c + r) % 2 === 1;
+        const hl = sq === lastFrom || sq === lastTo ? " last" : "";
+        const img = piece ? `<img src="js/pieces/${piece === piece.toLowerCase() ? "b" : "w"}${piece.toUpperCase()}.svg" alt="" />` : "";
+        html += `<span class="mb-sq ${dark ? "dark" : "light"}${hl}">${img}</span>`;
+      }
+    }
+    return html + "</div>";
+  }
+
+  // js/radar.js
+  var turnAt = (ply) => ply % 2 === 0 ? "white" : "black";
+  function commonPrefix(a, b) {
+    const n = Math.min(a.length, b.length);
+    let k = 0;
+    while (k < n && a[k] === b[k]) k++;
+    return k;
+  }
+  function userResult(game, userColor) {
+    if (!userColor) return null;
+    if (game.result === "1/2-1/2" || game.result === "*") return game.result === "*" ? null : "draw";
+    const winner = game.result === "1-0" ? "white" : "black";
+    return winner === userColor ? "win" : "loss";
+  }
+  function gameRef(game, userColor, extra = {}) {
+    return {
+      id: game.id,
+      url: game.url || "",
+      white: game.white,
+      black: game.black,
+      whiteRating: game.whiteRating || 0,
+      blackRating: game.blackRating || 0,
+      result: game.result,
+      speed: game.speed || "",
+      createdAt: game.createdAt || null,
+      userResult: userResult(game, userColor),
+      userColor: userColor || null,
+      ...extra
+    };
+  }
+  function analyzeGames(games, { username = null } = {}) {
+    const uname = username ? String(username).toLowerCase() : null;
+    const trapMap = new Map(
+      TRAPS.map((t) => [
+        t.id,
+        { id: t.id, name: t.name, eco: t.eco, trap: t, fallen: [], tended: [], avoided: [], opponentAvoided: [] }
+      ])
+    );
+    const openingMap = /* @__PURE__ */ new Map();
+    const enriched = [];
+    let noOpening = 0;
+    for (const game of games) {
+      const moves = game.moves || [];
+      const whiteName = String(game.white || "").toLowerCase();
+      const blackName = String(game.black || "").toLowerCase();
+      let userColor = null;
+      if (uname) {
+        if (whiteName === uname) userColor = "white";
+        else if (blackName === uname) userColor = "black";
+      }
+      let fell = null;
+      let avoided = null;
+      for (const t of TRAPS) {
+        const line = t.moves.map((m) => m.san);
+        const need = t.criticalPly + 1;
+        const k = commonPrefix(moves, line);
+        if (k >= need) {
+          if (!fell || t.criticalPly > fell.trap.criticalPly) fell = { trap: t, k };
+        } else if (k === t.criticalPly && moves.length > t.criticalPly && t.criticalPly < line.length && t.criticalPly >= 4) {
+          if (!avoided || t.criticalPly > avoided.trap.criticalPly) avoided = { trap: t, k };
+        }
+      }
+      const ref = gameRef(game, userColor);
+      let trapInfo = null;
+      if (fell) {
+        const t = fell.trap;
+        const victimColor = turnAt(t.criticalPly);
+        const attackerColor = opposite(victimColor);
+        const stats = trapMap.get(t.id);
+        if (userColor) {
+          if (victimColor === userColor) stats.fallen.push(ref);
+          else stats.tended.push(ref);
+        } else {
+          stats.fallen.push({ ...ref, victimColor, attackerColor });
+        }
+        trapInfo = { id: t.id, type: "fell", victimColor, played: moves[t.criticalPly], expected: t.moves[t.criticalPly].san };
+      } else if (avoided) {
+        const t = avoided.trap;
+        const victimColor = turnAt(t.criticalPly);
+        const attackerColor = opposite(victimColor);
+        const played = moves[t.criticalPly];
+        const isSafe = (t.safe || []).some((s) => s.san === played);
+        if (isSafe) {
+          const stats = trapMap.get(t.id);
+          if (userColor) {
+            if (victimColor === userColor) stats.avoided.push({ ...ref, played });
+            else stats.opponentAvoided.push({ ...ref, played });
+          } else {
+            stats.avoided.push({ ...ref, played, victimColor, attackerColor });
+          }
+          trapInfo = { id: t.id, type: "avoided", victimColor, played, expected: t.moves[t.criticalPly].san };
+        } else {
+          trapInfo = { id: t.id, type: "deviated", victimColor, played, expected: t.moves[t.criticalPly].san };
+        }
+      }
+      let best = null;
+      for (const opening of OPENINGS) {
+        for (const variation of opening.variations) {
+          const line = variation.line.map((m) => m.san);
+          const k = commonPrefix(moves, line);
+          if (k > (best?.k || 0)) best = { opening, variation, k, line };
+        }
+      }
+      let openingInfo = null;
+      if (best && best.k >= 4) {
+        openingInfo = {
+          openingId: best.opening.id,
+          openingName: best.opening.name,
+          variationId: best.variation.id,
+          variationName: best.variation.name,
+          matchedPlies: best.k,
+          totalPlies: best.line.length,
+          divergedAt: best.k < best.line.length && moves.length > best.k ? { played: moves[best.k], expected: best.line[best.k] } : null
+        };
+        let entry = openingMap.get(best.opening.id);
+        if (!entry) {
+          entry = {
+            id: best.opening.id,
+            name: best.opening.name,
+            eco: best.opening.eco,
+            side: best.opening.side,
+            count: 0,
+            wins: 0,
+            draws: 0,
+            losses: 0,
+            games: [],
+            variations: /* @__PURE__ */ new Map()
+          };
+          openingMap.set(best.opening.id, entry);
+        }
+        entry.count++;
+        if (ref.userResult === "win") entry.wins++;
+        else if (ref.userResult === "draw") entry.draws++;
+        else if (ref.userResult === "loss") entry.losses++;
+        entry.games.push(ref);
+        const vkey = best.variation.id;
+        const v = entry.variations.get(vkey) || { id: vkey, name: best.variation.name, count: 0, maxPlies: 0 };
+        v.count++;
+        v.maxPlies = Math.max(v.maxPlies, best.k);
+        entry.variations.set(vkey, v);
+      } else {
+        noOpening++;
+      }
+      enriched.push({ ...ref, trap: trapInfo, opening: openingInfo });
+    }
+    const traps = [...trapMap.values()].filter((t) => t.fallen.length || t.tended.length || t.avoided.length || t.opponentAvoided.length);
+    const openings = [...openingMap.values()].map((o) => ({
+      ...o,
+      variations: [...o.variations.values()].sort((a, b) => b.count - a.count || b.maxPlies - a.maxPlies)
+    })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "es"));
+    return {
+      user: username || null,
+      totalGames: games.length,
+      recognizedOpenings: games.length - noOpening,
+      traps,
+      openings,
+      games: enriched,
+      totals: {
+        fallen: traps.reduce((n, t) => n + t.fallen.length, 0),
+        tended: traps.reduce((n, t) => n + t.tended.length, 0),
+        avoided: traps.reduce((n, t) => n + t.avoided.length, 0),
+        trapGames: traps.reduce((n, t) => n + t.fallen.length + t.tended.length + t.avoided.length + t.opponentAvoided.length, 0)
+      }
+    };
+  }
+  var START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  function splitPgn(text) {
+    const src = String(text || "").replace(/\r\n?/g, "\n").trim();
+    if (!src) return [];
+    const starts = [];
+    const re = /^[ \t]*\[Event[ \t]+"[^"]*"\][ \t]*$/gm;
+    let m;
+    while (m = re.exec(src)) starts.push(m.index);
+    if (!starts.length) return [src];
+    return starts.map((start, i) => src.slice(start, starts[i + 1] ?? src.length).trim()).filter(Boolean);
+  }
+  function parsePgnGames(text) {
+    const chunks = splitPgn(text);
+    const games = [];
+    let skipped = 0;
+    for (const chunk of chunks) {
+      const chess = new Chess();
+      try {
+        chess.loadPgn(chunk, { strict: false });
+      } catch {
+        skipped++;
+        continue;
+      }
+      const h = chess.getHeaders();
+      if (h.SetUp === "1" || h.FEN && h.FEN !== START_FEN) {
+        skipped++;
+        continue;
+      }
+      if (h.Variant && !/^(standard|chess|normal)$/i.test(h.Variant.trim())) {
+        skipped++;
+        continue;
+      }
+      const moves = chess.history();
+      if (!moves.length) {
+        skipped++;
+        continue;
+      }
+      let result = h.Result || "*";
+      if (!["1-0", "0-1", "1/2-1/2"].includes(result)) result = "*";
+      const site = h.Site || "";
+      const idMatch = site.match(/lichess\.org\/([A-Za-z0-9]{8,})/);
+      const dateParts = (h.Date || "").match(/^(\d{4})\.(\d{2})\.(\d{2})$/);
+      const createdAt = dateParts ? Date.UTC(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3])) : null;
+      games.push({
+        id: idMatch ? idMatch[1] : `pgn-${games.length + 1}`,
+        url: idMatch ? `https://lichess.org/${idMatch[1]}` : "",
+        white: h.White || "Blancas",
+        black: h.Black || "Negras",
+        whiteRating: parseInt(h.WhiteElo, 10) || 0,
+        blackRating: parseInt(h.BlackElo, 10) || 0,
+        result,
+        speed: h.TimeControl || h.Event || "",
+        createdAt,
+        moves,
+        source: "pgn",
+        event: h.Event || ""
+      });
+    }
+    return { games, skipped, total: chunks.length };
+  }
+
+  // js/engine.js
+  function parseInfo(line) {
+    if (!line.includes(" score ")) return null;
+    const depthM = line.match(/ depth (\d+)/);
+    const scoreM = line.match(/ score (cp|mate) (-?\d+)/);
+    if (!scoreM) return null;
+    const pvM = line.match(/ pv (.+?)(?: bmc |$)/);
+    const info = {
+      depth: depthM ? Number(depthM[1]) : 0,
+      pv: pvM ? pvM[1].trim().split(/\s+/).slice(0, 8) : []
+    };
+    if (scoreM[1] === "mate") info.mate = Number(scoreM[2]);
+    else info.cp = Number(scoreM[2]);
+    return info;
+  }
+  var Stockfish = class {
+    constructor(url = "js/engine/stockfish.js") {
+      this.url = url;
+      this.worker = null;
+      this.readyPromise = null;
+      this._readyResolve = null;
+      this._ready = false;
+      this._readyReject = null;
+      this.onInfo = null;
+      this.bestResolve = null;
+      this._pendingPromise = null;
+    }
+    get available() {
+      return typeof Worker !== "undefined";
+    }
+    init() {
+      if (this.readyPromise) return this.readyPromise;
+      this.readyPromise = new Promise((resolve, reject) => {
+        let settled = false;
+        this._readyResolve = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        this._readyReject = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        };
+        const timer = setTimeout(() => this._readyReject(new Error("Stockfish tard\xF3 demasiado en cargar.")), 2e4);
+        try {
+          if (typeof Worker === "undefined") throw new Error("sin Web Worker");
+          this.worker = new Worker(this.url);
+        } catch {
+          this._readyReject(new Error("No se pudo iniciar el motor. Abre la web por HTTP/HTTPS."));
+          return;
+        }
+        this.worker.onerror = () => {
+          this._readyReject(new Error("No se pudo cargar Stockfish. Abre la web por HTTP/HTTPS."));
+        };
+        this.worker.onmessage = (e) => {
+          const text = typeof e.data === "string" ? e.data : String(e.data ?? "");
+          for (const raw of text.split("\n")) this._line(raw.trim());
+        };
+        this.post("uci");
+      });
+      return this.readyPromise;
+    }
+    post(cmd) {
+      try {
+        this.worker?.postMessage(cmd);
+      } catch {
+      }
+    }
+    _line(line) {
+      if (!line) return;
+      if (line === "uciok") {
+        this.post("setoption name Move Overhead value 30");
+        this.post("isready");
+        return;
+      }
+      if (line === "readyok") {
+        if (!this._ready) {
+          this._ready = true;
+          this._readyResolve?.();
+        }
+        return;
+      }
+      if (line.startsWith("info ") && line.includes(" score ")) {
+        const info = parseInfo(line);
+        if (info && this.onInfo) this.onInfo(info);
+        return;
+      }
+      if (line.startsWith("bestmove")) {
+        const token = line.split(/\s+/)[1];
+        const resolve = this.bestResolve;
+        this.bestResolve = null;
+        if (!resolve) return;
+        if (!token || token === "(none)" || token.length < 4) resolve(null);
+        else resolve({ from: token.slice(0, 2), to: token.slice(2, 4), promotion: token[4] || void 0 });
+      }
+    }
+    /** Pide la mejor jugada para un FEN. Devuelve {from,to,promotion} o null. */
+    async go({ fen, skill = 20, depth = 10, onInfo = null }) {
+      await this.init();
+      if (this._pendingPromise) {
+        this.stop();
+        await this._pendingPromise;
+      }
+      this.onInfo = onInfo;
+      this.post("setoption name Skill Level value " + Math.max(0, Math.min(20, Math.round(skill))));
+      this.post("ucinewgame");
+      this.post("isready");
+      this.post(`position fen ${fen}`);
+      this.post(`go depth ${Math.max(1, Math.round(depth))}`);
+      let resolveOuter;
+      let resolvePending;
+      const result = new Promise((resolve) => {
+        resolveOuter = resolve;
+      });
+      this._pendingPromise = new Promise((resolve) => {
+        resolvePending = resolve;
+      });
+      this.bestResolve = (mv) => {
+        this.bestResolve = null;
+        this._pendingPromise = null;
+        resolvePending(mv);
+        resolveOuter(mv);
+      };
+      return result;
+    }
+    stop() {
+      this.post("stop");
+    }
+    quit() {
+      this.bestResolve = null;
+      this._pendingPromise = null;
+      this.onInfo = null;
+      try {
+        this.post("quit");
+        this.worker?.terminate();
+      } catch {
+      }
+      this.worker = null;
+      this.readyPromise = null;
+      this._ready = false;
+      this._readyResolve = null;
+      this._readyReject = null;
+    }
+  };
+
   // js/app.js
   var STORE_KEY = "trampas-apertura-v1";
   var XP = { learned: 15, executed: 30, survived: 25 };
@@ -6073,8 +6834,8 @@
   var awardLabel = (kind) => state.view === "openings" ? { learned: "Lecci\xF3n", practiced: "Pr\xE1ctica", quiz: "Reto" }[kind] || kind : AWARD_LABEL[kind];
   var $ = (s, root = document) => root.querySelector(s);
   var $$ = (s, root = document) => [...root.querySelectorAll(s)];
-  var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  var turnAt = (ply) => ply % 2 === 0 ? "white" : "black";
+  var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var turnAt2 = (ply) => ply % 2 === 0 ? "white" : "black";
   var colorOf = (game) => game.turn() === "w" ? "white" : "black";
   var article = (p) => p === "q" || p === "r" ? "la" : "el";
   var isMobile = () => window.matchMedia("(max-width: 860px)").matches;
@@ -6114,7 +6875,8 @@
     timer: null,
     query: "",
     family: "all",
-    pendingOnly: false
+    pendingOnly: false,
+    popularOnly: false
   };
   function currentVariation() {
     const opening = getOpening(state.openingId) || OPENINGS[0];
@@ -6173,6 +6935,70 @@
     }
   }
   var store = loadStore();
+  var LICHESS_SETTINGS_KEY = "trampas-lichess-v1";
+  function loadLichessSettings() {
+    const fresh = { source: "masters", token: "", liveTab: "user" };
+    try {
+      const raw = JSON.parse(localStorage.getItem(LICHESS_SETTINGS_KEY) || "null");
+      if (!raw || typeof raw !== "object") return fresh;
+      return {
+        source: LI_LEVELS.some((l) => l.id === raw.source) ? raw.source : "masters",
+        token: typeof raw.token === "string" ? raw.token : "",
+        liveTab: raw.liveTab === "pgn" ? "pgn" : "user"
+      };
+    } catch {
+      return fresh;
+    }
+  }
+  function saveLichessSettings() {
+    try {
+      localStorage.setItem(LICHESS_SETTINGS_KEY, JSON.stringify(lsSettings));
+    } catch {
+    }
+  }
+  var lsSettings = loadLichessSettings();
+  var VIEW_SETTINGS_KEY = "trampas-view-v1";
+  var BOARD_THEMES = [
+    { id: "verde", name: "Verde cl\xE1sico" },
+    { id: "madera", name: "Madera" },
+    { id: "azul", name: "Azul noche" },
+    { id: "piedra", name: "Piedra" }
+  ];
+  function loadViewSettings() {
+    const fresh = { theme: "verde", sidebarCollapsed: false };
+    try {
+      const raw = JSON.parse(localStorage.getItem(VIEW_SETTINGS_KEY) || "null");
+      if (!raw || typeof raw !== "object") return fresh;
+      return {
+        theme: BOARD_THEMES.some((t) => t.id === raw.theme) ? raw.theme : "verde",
+        sidebarCollapsed: !!raw.sidebarCollapsed
+      };
+    } catch {
+      return fresh;
+    }
+  }
+  var viewSettings = loadViewSettings();
+  function saveViewSettings() {
+    if (!isMobile()) viewSettings.sidebarCollapsed = document.body.classList.contains("sidebar-collapsed");
+    try {
+      localStorage.setItem(VIEW_SETTINGS_KEY, JSON.stringify(viewSettings));
+    } catch {
+    }
+  }
+  function applyBoardTheme(id) {
+    const t = BOARD_THEMES.find((x) => x.id === id) || BOARD_THEMES[0];
+    viewSettings.theme = t.id;
+    document.documentElement.dataset.board = t.id;
+    return t;
+  }
+  function cycleBoardTheme() {
+    const i = BOARD_THEMES.findIndex((t) => t.id === viewSettings.theme);
+    const next = BOARD_THEMES[(i + 1) % BOARD_THEMES.length];
+    applyBoardTheme(next.id);
+    saveViewSettings();
+    renderEvalRail();
+    toast(`Tema del tablero: ${next.name}`);
+  }
   var record = (id = state.trapId) => store.traps[id] || {};
   var isDominated = (id) => {
     const r = record(id);
@@ -6209,6 +7035,51 @@
     let last = null;
     for (let i = 0; i < n; i++) last = game.move(t.moves[i].san);
     return { game, last };
+  }
+  function fenAfterMoves(moves, n) {
+    const game = new Chess();
+    for (let i = 0; i < n; i++) game.move(moves[i].san);
+    return game.fen();
+  }
+  var popularityCache = null;
+  function popularity() {
+    if (popularityCache) return popularityCache;
+    const traps = {};
+    for (const t of TRAPS) {
+      const criticalFen = fenAfterMoves(t.moves, t.criticalPly);
+      const exp = getNode(criticalFen)?.m || null;
+      const st = statsOf(exp);
+      const blunder = t.moves[t.criticalPly]?.san || "";
+      const ms = moveStats(exp, blunder);
+      const safePct = (t.safe || []).reduce((n, s) => n + moveStats(exp, s.san).pct, 0);
+      traps[t.id] = { weight: st.total, fallPct: ms.pct, safePct, blunder, criticalFen, exp };
+    }
+    const openings = {};
+    for (const o of OPENINGS) {
+      let best = { weight: 0, variation: null, finalFen: "" };
+      for (const v of o.variations) {
+        const finalFen = fenAfterMoves(v.line, v.line.length);
+        const total = statsOf(getNode(finalFen)?.m || null).total;
+        if (total > best.weight) best = { weight: total, variation: v, finalFen };
+      }
+      openings[o.id] = best;
+    }
+    const median = (arr) => {
+      const positive = arr.filter((n) => n > 0).sort((a, b) => a - b);
+      return positive.length ? positive[Math.floor(positive.length / 2)] : Infinity;
+    };
+    const trapThreshold = median(Object.values(traps).map((x) => x.weight));
+    const openThreshold = median(Object.values(openings).map((x) => x.weight));
+    popularityCache = { traps, openings, trapThreshold, openThreshold };
+    return popularityCache;
+  }
+  function isTrapPopular(t) {
+    const p = popularity();
+    return p.traps[t.id].weight > 0 && p.traps[t.id].weight >= p.trapThreshold;
+  }
+  function isOpeningPopular(o) {
+    const p = popularity();
+    return p.openings[o.id].weight > 0 && p.openings[o.id].weight >= p.openThreshold;
   }
   function kingSquare(game, color) {
     for (const row of game.board()) {
@@ -6277,6 +7148,13 @@
     familyChips: $("#familyChips"),
     searchInput: $("#searchInput"),
     pendingBtn: $("#pendingBtn"),
+    popularBtn: $("#popularBtn"),
+    radarBtn: $("#radarBtn"),
+    liveBtn: $("#liveBtn"),
+    analyzeLink: $("#analyzeLink"),
+    engineBtn: $("#engineBtn"),
+    themeBtn: $("#themeBtn"),
+    shareBtn: $("#shareBtn"),
     sidebar: $("#sidebar"),
     scrim: $("#scrim"),
     menuBtn: $("#menuBtn"),
@@ -6310,6 +7188,11 @@
   function init() {
     document.body.classList.toggle("muted", !store.sound);
     sound.enabled = store.sound;
+    applyBoardTheme(viewSettings.theme);
+    if (viewSettings.sidebarCollapsed && !isMobile()) document.body.classList.add("sidebar-collapsed");
+    if (els.menuBtn) {
+      els.menuBtn.setAttribute("aria-expanded", String(isMobile() ? false : !viewSettings.sidebarCollapsed));
+    }
     board = new Board(els.board, { onMove: onBoardMove });
     const totalPlies = TRAPS.reduce((n, t) => n + t.moves.length, 0) + OPENINGS.reduce((n, o) => n + o.variations.reduce((m, v) => m + v.line.length, 0), 0);
     const wt = $("#welcomeTrapCount");
@@ -6328,6 +7211,7 @@
     renderStats();
     selectTrap(TRAPS[0].id);
     preloadPieces();
+    registerServiceWorker();
     if (!store.welcomed) {
       setTimeout(() => {
         if (!store.welcomed) showDialog("welcomeDialog");
@@ -6345,9 +7229,13 @@
     if (d && !d.open) d.showModal();
   }
   function bindEvents() {
-    els.menuBtn.addEventListener("click", openSidebar);
-    els.closeSidebar.addEventListener("click", closeSidebar);
+    els.menuBtn.addEventListener("click", toggleSidebar);
+    els.closeSidebar.addEventListener("click", () => {
+      if (isMobile()) closeSidebar();
+      else collapseSidebar();
+    });
     els.scrim.addEventListener("click", closeSidebar);
+    if (els.themeBtn) els.themeBtn.addEventListener("click", cycleBoardTheme);
     els.soundBtn.addEventListener("click", toggleSound);
     els.helpBtn.addEventListener("click", () => showDialog("helpDialog"));
     els.flipBtn.addEventListener("click", flipBoard);
@@ -6381,6 +7269,15 @@
       els.pendingBtn.setAttribute("aria-pressed", String(state.pendingOnly));
       renderLibrary();
     });
+    els.popularBtn.addEventListener("click", () => {
+      state.popularOnly = !state.popularOnly;
+      els.popularBtn.setAttribute("aria-pressed", String(state.popularOnly));
+      renderLibrary();
+    });
+    els.radarBtn.addEventListener("click", openRadar);
+    els.liveBtn.addEventListener("click", openLive);
+    if (els.shareBtn) els.shareBtn.addEventListener("click", openShare);
+    if (els.engineBtn) els.engineBtn.addEventListener("click", openEngine);
     els.trapList.addEventListener("click", (e) => {
       const b = e.target.closest("[data-id]");
       if (!b) return;
@@ -6454,13 +7351,22 @@
       store.welcomed = true;
       saveStore();
       els.welcomeDialog.close();
-      if (isMobile()) openSidebar();
+      openSidebar();
     });
     els.resetBtn.addEventListener("click", resetProgress);
     document.addEventListener("keydown", onKeydown);
     window.addEventListener("resize", () => {
-      if (!isMobile()) closeSidebar();
+      if (!isMobile()) {
+        els.sidebar.classList.remove("open");
+        els.scrim.hidden = true;
+        document.body.style.overflow = "";
+      }
+      els.menuBtn.setAttribute(
+        "aria-expanded",
+        String(isMobile() ? els.sidebar.classList.contains("open") : !document.body.classList.contains("sidebar-collapsed"))
+      );
     });
+    bindExtraEvents();
   }
   function onKeydown(e) {
     if (document.querySelector("dialog[open]")) return;
@@ -6539,8 +7445,10 @@
     state.query = "";
     state.family = "all";
     state.pendingOnly = false;
+    state.popularOnly = false;
     els.searchInput.value = "";
     els.pendingBtn.setAttribute("aria-pressed", "false");
+    if (els.popularBtn) els.popularBtn.setAttribute("aria-pressed", "false");
     resetRound();
     state.orientation = modeOrientation();
     renderViewChrome();
@@ -6706,6 +7614,7 @@
     if (!board) return;
     board.flip();
     state.orientation = board.orientation;
+    renderEvalRail();
   }
   function learnGo(n, { animate = true } = {}) {
     const t = lesson();
@@ -6734,7 +7643,7 @@
     renderControls();
     (async () => {
       while (state.autoPlay && token === state.autoToken) {
-        await sleep(1650);
+        await sleep2(1650);
         if (!state.autoPlay || token !== state.autoToken) return;
         if (state.cursor >= lesson().moves.length) break;
         learnGo(state.cursor + 1);
@@ -6800,7 +7709,7 @@
     state.animateNext = true;
     state.lastMove = { from: mv.from, to: mv.to };
     state.lastNote = entry;
-    pushLog(mv, entry, turnAt(state.ply - 1) === currentUserSide(), state.ply - 1);
+    pushLog(mv, entry, turnAt2(state.ply - 1) === currentUserSide(), state.ply - 1);
     state.busy = false;
     state.feedback = {
       type: entry.verdict === "blunder" ? "warn" : "info",
@@ -6929,7 +7838,7 @@
     renderAll();
     (async () => {
       for (let i = state.ply; i < t.moves.length; i++) {
-        await sleep(620);
+        await sleep2(620);
         if (token !== state.run) return;
         const entry = t.moves[i];
         let mv;
@@ -6943,7 +7852,7 @@
         state.animateNext = true;
         state.lastMove = { from: mv.from, to: mv.to };
         state.lastNote = entry;
-        pushLog(mv, entry, turnAt(i) === currentUserSide(), i);
+        pushLog(mv, entry, turnAt2(i) === currentUserSide(), i);
         soundFor(mv);
         renderAll();
       }
@@ -6972,7 +7881,7 @@
     state.feedback = null;
     renderAll();
     for (let i = 0; i < t.criticalPly; i++) {
-      await sleep(i === 0 ? 700 : 380);
+      await sleep2(i === 0 ? 700 : 380);
       if (token !== state.run) return;
       const entry = t.moves[i];
       let mv;
@@ -6986,7 +7895,7 @@
       state.animateNext = true;
       state.lastMove = { from: mv.from, to: mv.to };
       state.lastNote = entry;
-      pushLog(mv, null, turnAt(i) === opposite(t.side), i);
+      pushLog(mv, null, turnAt2(i) === opposite(t.side), i);
       soundFor(mv);
       renderAll();
     }
@@ -7015,7 +7924,7 @@
     state.animateNext = false;
     state.log = [];
     for (let i = 0; i < t.criticalPly; i++) {
-      state.log.push({ san: t.moves[i].san, note: "", you: turnAt(i) === opposite(t.side), ply: i });
+      state.log.push({ san: t.moves[i].san, note: "", you: turnAt2(i) === opposite(t.side), ply: i });
     }
     state.busy = false;
     state.waitingDefense = true;
@@ -7056,7 +7965,7 @@
   async function playRest(fallen, token) {
     const t = lesson();
     for (let i = state.ply; i < t.moves.length; i++) {
-      await sleep(600);
+      await sleep2(600);
       if (token !== state.run) return;
       const entry = t.moves[i];
       let mv;
@@ -7070,7 +7979,7 @@
       state.animateNext = true;
       state.lastMove = { from: mv.from, to: mv.to };
       state.lastNote = entry;
-      pushLog(mv, entry, turnAt(i) === opposite(t.side), i);
+      pushLog(mv, entry, turnAt2(i) === opposite(t.side), i);
       soundFor(mv);
       renderAll();
     }
@@ -7153,7 +8062,7 @@
     soundFor(mv);
     renderAll();
     (async () => {
-      await sleep(650);
+      await sleep2(650);
       if (token !== state.run) return;
       await playRest(false, token);
     })();
@@ -7184,7 +8093,7 @@
     if (!pool.length) pool = variation.line.map((m, i) => ({ m, i })).filter((x) => x.i >= 2);
     const pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : { m: variation.line[variation.line.length - 1], i: variation.line.length - 1 };
     state.quizPly = pick.i;
-    state.quizSide = turnAt(pick.i);
+    state.quizSide = turnAt2(pick.i);
     state.quizExpected = pick.m.san;
     state.quizBad = null;
     state.quizReady = false;
@@ -7207,7 +8116,7 @@
     renderAll();
     const token = state.run;
     for (let i = 0; i < state.quizPly; i++) {
-      await sleep(i === 0 ? 620 : 340);
+      await sleep2(i === 0 ? 620 : 340);
       if (token !== state.run) return;
       const entry = variation.line[i];
       let mv;
@@ -7579,7 +8488,49 @@
       b.setAttribute("aria-selected", String(on));
     });
   }
+  function syncAnalyzeLink() {
+    if (els.analyzeLink) {
+      try {
+        els.analyzeLink.href = analysisUrl(state.game.fen());
+      } catch {
+      }
+    }
+    updateStageEval();
+  }
+  function updateStageEval() {
+    const el = $("#stageEval");
+    if (!el) return;
+    const info = evalInfo(getNode(state.game.fen())?.e || null);
+    if (!info) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.textContent = info.text;
+    el.className = `badge eval-badge ${info.side}`;
+    el.title = `Evaluaci\xF3n Stockfish (nube, desde el punto de vista de las blancas): ${info.text}`;
+  }
+  function renderEvalRail() {
+    const rail = $("#evalRail");
+    if (!rail) return;
+    const fill = $("#evalFill");
+    const fen = state.game.fen();
+    const ev = getNode(fen)?.e || null;
+    const info = evalInfo(ev);
+    rail.classList.toggle("empty", !info);
+    rail.classList.toggle("flipped", state.orientation === "black");
+    if (info) {
+      if (fill) fill.style.height = `${Math.max(2, Math.min(98, info.whitePct))}%`;
+      rail.title = `Stockfish (nube, desde el punto de vista de las blancas): ${info.text}${ev?.d ? ` \xB7 profundidad ${ev.d}` : ""}`;
+      rail.setAttribute("aria-label", `Evaluaci\xF3n Stockfish: ${info.text}`);
+    } else {
+      if (fill) fill.style.height = "50%";
+      rail.title = "Sin evaluaci\xF3n en la nube para esta posici\xF3n";
+      rail.setAttribute("aria-label", "Evaluaci\xF3n de Stockfish no disponible");
+    }
+  }
   function renderStage() {
+    syncAnalyzeLink();
     if (state.view === "openings") {
       const { opening, variation } = currentVariation();
       els.stageEco.textContent = variation.eco;
@@ -7635,12 +8586,15 @@
       return;
     }
     const q = state.query.trim().toLowerCase();
-    const list = TRAPS.filter((t) => {
+    const pop = popularity();
+    let list = TRAPS.filter((t) => {
       if (state.family !== "all" && t.family !== state.family) return false;
       if (state.pendingOnly && isDominated(t.id)) return false;
+      if (state.popularOnly && !isTrapPopular(t)) return false;
       if (!q) return true;
       return `${t.name} ${t.eco} ${t.tagline} ${famName(t.family)}`.toLowerCase().includes(q);
     });
+    if (state.popularOnly) list = list.slice().sort((a, b) => pop.traps[b.id].weight - pop.traps[a.id].weight);
     els.resultCount.textContent = `${list.length} trampa${list.length === 1 ? "" : "s"}`;
     if (!list.length) {
       els.trapList.innerHTML = `<div class="trap-empty">No hay trampas con esos filtros.<br />Prueba a quitar el filtro.</div>`;
@@ -7650,11 +8604,14 @@
       const i = TRAPS.indexOf(t);
       const r = record(t.id);
       const active = t.id === state.trapId;
+      const p = pop.traps[t.id];
+      const popular = isTrapPopular(t);
+      const popTitle = p.weight ? `Maestros: ${fmtNum(p.weight)} partidas llegan a la posici\xF3n cr\xEDtica \xB7 ${fmtPct(p.fallPct)} juega el error` : "Sin partidas de maestros en la posici\xF3n cr\xEDtica";
       return `<button class="trap-card ${active ? "active" : ""}" data-id="${t.id}" ${active ? 'aria-current="true"' : ""}>
         <span class="trap-num">${String(i + 1).padStart(2, "0")}</span>
         <span class="trap-main">
-          <span class="trap-name">${t.name}</span>
-          <span class="trap-sub"><span class="eco">${t.eco}</span><span class="dot">\xB7</span>${resultLabel(t)}<span class="dot">\xB7</span>${sideName(t.side)}</span>
+          <span class="trap-name">${t.name}${popular ? `<span class="pop-mark" title="${popTitle}">\u{1F525}</span>` : ""}</span>
+          <span class="trap-sub" title="${popTitle}"><span class="eco">${t.eco}</span><span class="dot">\xB7</span>${resultLabel(t)}<span class="dot">\xB7</span>${sideName(t.side)}</span>
         </span>
         <span class="pips" title="Aprender \xB7 Atacar \xB7 Defenderte">
           <i class="pip ${r.learned ? "on learned" : ""}"></i>
@@ -7667,13 +8624,16 @@
   }
   function renderOpeningsList() {
     const q = state.query.trim().toLowerCase();
-    const list = OPENINGS.filter((o) => {
+    const pop = popularity();
+    let list = OPENINGS.filter((o) => {
       if (state.family !== "all" && o.family !== state.family) return false;
       if (state.pendingOnly && openingDoneCount(o) === o.variations.length) return false;
+      if (state.popularOnly && !isOpeningPopular(o)) return false;
       if (!q) return true;
       const hay = `${o.name} ${o.eco} ${o.tagline} ${famName(o.family)} ${o.variations.map((v) => `${v.name} ${v.eco}`).join(" ")}`.toLowerCase();
       return hay.includes(q);
     });
+    if (state.popularOnly) list = list.slice().sort((a, b) => pop.openings[b.id].weight - pop.openings[a.id].weight);
     els.resultCount.textContent = `${list.length} apertura${list.length === 1 ? "" : "s"}`;
     if (!list.length) {
       els.trapList.innerHTML = `<div class="trap-empty">No hay aperturas con esos filtros.<br />Prueba a quitar el filtro.</div>`;
@@ -7683,11 +8643,14 @@
       const i = OPENINGS.indexOf(o);
       const done = openingDoneCount(o);
       const active = o.id === state.openingId;
+      const p = pop.openings[o.id];
+      const popular = isOpeningPopular(o);
+      const popTitle = p.weight ? `Maestros: ${fmtNum(p.weight)} partidas llegan al final de ${p.variation?.name || "la l\xEDnea"}` : "Sin partidas de maestros al final de la l\xEDnea";
       return `<button class="trap-card ${active ? "active" : ""}" data-id="${o.id}" ${active ? 'aria-current="true"' : ""}>
         <span class="trap-num">${String(i + 1).padStart(2, "0")}</span>
         <span class="trap-main">
-          <span class="trap-name">${o.name}</span>
-          <span class="trap-sub"><span class="eco">${o.eco}</span><span class="dot">\xB7</span>${o.variations.length} variantes<span class="dot">\xB7</span>${sideName(o.side)}</span>
+          <span class="trap-name">${o.name}${popular ? `<span class="pop-mark" title="${popTitle}">\u{1F525}</span>` : ""}</span>
+          <span class="trap-sub" title="${popTitle}"><span class="eco">${o.eco}</span><span class="dot">\xB7</span>${o.variations.length} variantes<span class="dot">\xB7</span>${sideName(o.side)}</span>
         </span>
         <span class="open-count ${done ? "" : "zero"}" title="${done} de ${o.variations.length} variantes completadas">${done}/${o.variations.length}</span>
       </button>`;
@@ -7727,6 +8690,7 @@
     board.setInteractive(can, can ? game.turn() : null);
     const annotation = state.mode === "learn" && state.cursor > 0 ? t.moves[state.cursor - 1] : null;
     board.setAnnotations(annotation?.arrows || [], annotation?.circles || []);
+    renderEvalRail();
   }
   function renderStatus() {
     let type = "";
@@ -7831,6 +8795,7 @@
     const log = els.panelContent.querySelector(".log");
     if (log) log.scrollTop = log.scrollHeight;
     renderPanelFoot(t);
+    syncLichessLive();
   }
   function renderPanelFoot(t) {
     if (state.view === "openings") {
@@ -7930,10 +8895,11 @@
       ${moveListHTML(t)}
     </div>
     ${finished ? `<div class="finish-card"><h4>Final de la l\xEDnea</h4><p>${t.finishNote}</p></div>` : ""}
+    ${lichessPanelHTML(t)}
     ${badgesHTML()}`;
   }
   function executeHTML(t) {
-    const userIndices = t.moves.map((_, i) => i).filter((i) => turnAt(i) === t.side);
+    const userIndices = t.moves.map((_, i) => i).filter((i) => turnAt2(i) === t.side);
     const done = userIndices.filter((i) => i < state.ply).length;
     const total = userIndices.length;
     const finished = state.finished;
@@ -8010,6 +8976,7 @@
       ${moveListHTML(t)}
     </div>
     ${finished ? `<div class="finish-card"><h4>Posici\xF3n resultante</h4><p>${variation.finish}</p></div>` : ""}
+    ${lichessPanelHTML(t)}
     ${badgesHTML()}`;
   }
   function practiceSideToggleHTML() {
@@ -8045,7 +9012,7 @@
   function openingPracticeHTML(t) {
     const { opening, variation } = currentVariation();
     const side = currentUserSide();
-    const userIndices = variation.line.map((_, i) => i).filter((i) => turnAt(i) === side);
+    const userIndices = variation.line.map((_, i) => i).filter((i) => turnAt2(i) === side);
     const done = userIndices.filter((i) => i < state.ply).length;
     const total = userIndices.length;
     const last = state.lastNote;
@@ -8066,8 +9033,1323 @@
     ${state.finished ? `<div class="finish-card"><h4>Posici\xF3n resultante</h4><p>${variation.finish}</p></div>` : ""}
     ${badgesHTML()}`;
   }
+  var escHTML = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  var liveState = { key: null, status: "idle", data: null, error: null, errorCode: null, timer: null, seq: 0 };
+  function resetLiveState() {
+    if (liveState.timer) clearTimeout(liveState.timer);
+    liveState.timer = null;
+    liveState.seq++;
+    liveState.key = null;
+    liveState.status = "idle";
+    liveState.data = null;
+    liveState.error = null;
+    liveState.errorCode = null;
+  }
+  function sourceSelectHTML() {
+    return `<label class="ls-source"><span>Base de datos</span><select id="lsSource" aria-label="Base de datos del explorador">${LI_LEVELS.map(
+      (l) => `<option value="${l.id}" ${lsSettings.source === l.id ? "selected" : ""}>${escHTML(l.label)}</option>`
+    ).join("")}</select></label>`;
+  }
+  function wdlBarHTML(st) {
+    if (!st.total) return "";
+    return `<div class="wdl-bar" aria-hidden="true"><i class="wdl-w" style="width:${st.wPct}%"></i><i class="wdl-d" style="width:${st.dPct}%"></i><i class="wdl-b" style="width:${st.bPct}%"></i></div>
+    <div class="wdl-legend"><span><b class="dot-w"></b>Blancas ${fmtPct(st.wPct)}</span><span><b class="dot-d"></b>Tablas ${fmtPct(st.dPct)}</span><span><b class="dot-b"></b>Negras ${fmtPct(st.bPct)}</span></div>`;
+  }
+  function movesRowsHTML(exp, nextSan) {
+    const st = statsOf(exp);
+    if (!st.total || !exp?.mv?.length) return "";
+    const rows = exp.mv.slice(0, 4).map((m) => {
+      const tot = m.w + m.d + m.b;
+      const share = tot / st.total * 100;
+      const w = tot ? m.w / tot * 100 : 0;
+      const d = tot ? m.d / tot * 100 : 0;
+      const b = Math.max(0, 100 - w - d);
+      const isNext = m.san === nextSan;
+      return `<div class="ls-mv ${isNext ? "is-next" : ""}">
+      <span class="ls-mv-san">${escHTML(m.san)}${isNext ? "<em>l\xEDnea</em>" : ""}</span>
+      <span class="ls-mv-share">${fmtPct(share)}</span>
+      <span class="ls-mv-res" title="Con ${escHTML(m.san)}: blancas ${fmtPct(w)} \xB7 tablas ${fmtPct(d)} \xB7 negras ${fmtPct(b)}"><i class="w" style="width:${w}%"></i><i class="d" style="width:${d}%"></i><i class="b" style="width:${b}%"></i></span>
+    </div>`;
+    });
+    return `<div class="ls-moves"><div class="ls-sub">Jugadas m\xE1s frecuentes <span class="ls-legend"><i class="dot-w"></i>B <i class="dot-d"></i>T <i class="dot-b"></i>N</span></div>${rows.join("")}</div>`;
+  }
+  function evalHTML(ev, fen) {
+    const info = evalInfo(ev);
+    if (!info) {
+      return `<div class="ls-eval missing"><span>Sin evaluaci\xF3n en la nube para esta posici\xF3n.</span> <a href="${analysisUrl(fen)}" target="_blank" rel="noopener">Analizar en Lichess \u2197</a></div>`;
+    }
+    const pv = pvToSan(fen, ev.pv);
+    return `<div class="ls-eval">
+    <div class="ls-eval-head"><span class="ls-sub">Stockfish \xB7 nube</span><strong class="ls-eval-score ${info.side}">${info.text}</strong></div>
+    <div class="eval-track" title="Evaluaci\xF3n desde el punto de vista de las blancas"><i style="width:${info.whitePct}%"></i></div>
+    <div class="ls-eval-pv">${pv.slice(0, 6).map(escHTML).join(" ")}${ev.d ? `<span class="muted"> \xB7 profundidad ${ev.d}</span>` : ""}</div>
+  </div>`;
+  }
+  function gamesHTML(exp) {
+    if (!exp?.tg?.length) return "";
+    return `<div class="ls-games"><div class="ls-sub">Partidas reales</div>${exp.tg.slice(0, 3).map((g) => {
+      const res = g.winner === "draw" ? "\xBD\u2013\xBD" : g.winner === "white" ? "1\u20130" : "0\u20131";
+      return `<a class="ls-game" href="https://lichess.org/${encodeURIComponent(g.id)}" target="_blank" rel="noopener" title="Ver la partida en Lichess">
+        <span class="ls-game-p"><b>${escHTML(g.white)}</b>${g.whiteRating ? `<small>${g.whiteRating}</small>` : ""}</span>
+        <span class="ls-game-r">${res}</span>
+        <span class="ls-game-p right">${g.blackRating ? `<small>${g.blackRating}</small>` : ""}<b>${escHTML(g.black)}</b></span>
+        <span class="ls-game-y">${g.year || ""}</span>
+      </a>`;
+    }).join("")}</div>`;
+  }
+  function thermometerHTML(t, exp, who = "los maestros") {
+    const st = statsOf(exp);
+    if (!st.total || t.criticalPly == null) return "";
+    const blunder = t.moves[t.criticalPly];
+    const ms = moveStats(exp, blunder.san);
+    const safes = (t.safe || []).map((s) => ({ san: s.san, pct: moveStats(exp, s.san).pct }));
+    const hot = ms.pct >= 10 ? "hot" : ms.pct >= 3 ? "warm" : "";
+    return `<div class="ls-thermo ${hot}">
+    <div class="ls-thermo-main"><span class="ls-thermo-fire" aria-hidden="true">\u{1F525}</span>
+      <div><strong>${fmtPct(ms.pct)}</strong><span>de ${who} que llegan aqu\xED juegan <b>${escHTML(blunder.san)}</b> y caen en la trampa</span></div>
+    </div>
+    ${safes.length ? `<div class="ls-thermo-safe"><span class="ls-sub">Se salvan con</span>${safes.map((s) => `<span class="safe-pill">${escHTML(s.san)} <b>${s.pct > 0 ? fmtPct(s.pct) : "\u2014"}</b></span>`).join("")}</div>` : ""}
+  </div>`;
+  }
+  function lineFrequencyHTML(t, exp) {
+    const st = statsOf(exp);
+    const next = t.moves[state.cursor];
+    if (!st.total || !next) return "";
+    const ms = moveStats(exp, next.san);
+    if (!ms.found) {
+      return `<div class="ls-note">La jugada de la l\xEDnea, <b>${escHTML(next.san)}</b>, no est\xE1 entre las m\xE1s jugadas en esta posici\xF3n.</div>`;
+    }
+    return `<div class="ls-note">La jugada de la l\xEDnea, <b>${escHTML(next.san)}</b>, la elige el <b>${fmtPct(ms.pct)}</b> de las partidas que llegan a esta posici\xF3n.</div>`;
+  }
+  function explorerBodyHTML(exp, { fen, t, who = "los maestros", emptyMsg = "Sin partidas de maestros en esta posici\xF3n." }) {
+    const st = statsOf(exp);
+    if (!exp || !st.total) return `<div class="ls-note muted">${escHTML(emptyMsg)}</div>`;
+    const nextSan = t?.moves?.[state.cursor]?.san;
+    const isTrapCritical = !t?.isOpening && state.mode === "learn" && state.cursor === t?.criticalPly;
+    return `<div class="ls-stats">
+      <div class="ls-stats-head"><span><b>${fmtNum(st.total)}</b> partidas</span><span class="muted">desde la posici\xF3n actual</span></div>
+      ${wdlBarHTML(st)}
+    </div>
+    ${isTrapCritical ? thermometerHTML(t, exp, who) : ""}
+    ${!isTrapCritical ? lineFrequencyHTML(t, exp) : ""}
+    ${movesRowsHTML(exp, nextSan)}
+    ${gamesHTML(exp)}`;
+  }
+  function lsFooterHTML() {
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    return `<div class="ls-foot">Datos actualizados ${timeAgo(DATA_GENERATED_AT)} <span class="muted">(${formatDateTime(DATA_GENERATED_AT)}${offline ? " \xB7 sin conexi\xF3n" : ""})</span> \xB7 <a href="https://lichess.org" target="_blank" rel="noopener">Lichess</a></div>`;
+  }
+  function tokenBoxHTML() {
+    return `<div class="ls-token-box">
+    <p><b>El explorador de partidas de Lichess pide autenticaci\xF3n</b> desde 2026. Pega un token personal para ver estad\xEDsticas por nivel. Se guarda solo en este navegador; la web no tiene servidor propio.</p>
+    <div class="ls-token-row">
+      <input id="lsTokenInput" type="password" placeholder="Token personal de Lichess" autocomplete="off" spellcheck="false" aria-label="Token de Lichess" />
+      <button class="btn sm" data-ls="saveToken">Guardar</button>
+    </div>
+    <p class="muted small">Cr\xE9alo en <a href="${tokenCreateUrl}" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> y vuelve aqu\xED. Sin token puedes seguir usando la base de maestros (sin cuenta).</p>
+  </div>`;
+  }
+  function liveInnerHTML(key, fen, t) {
+    if (liveState.key === key && liveState.status === "ok") {
+      return explorerBodyHTML(liveState.data, {
+        fen,
+        t,
+        who: "los jugadores de este nivel",
+        emptyMsg: "Sin partidas en esta base de datos para esta posici\xF3n."
+      });
+    }
+    if (liveState.key === key && liveState.status === "error") {
+      return `<div class="ls-error">${escHTML(liveState.error)} <button class="btn ghost sm" data-ls="retry">Reintentar</button></div>`;
+    }
+    return `<div class="ls-loading"><i class="spinner"></i> Consultando el explorador de Lichess\u2026</div>`;
+  }
+  function liveSourceBodyHTML(fen, t, level) {
+    if (!lsSettings.token) return `${tokenBoxHTML()}${lsFooterHTML()}`;
+    const key = `${level.ratings || "all"}|${fen}`;
+    const live = liveInnerHTML(key, fen, t);
+    const inner = liveState.key === key && liveState.status === "error" ? live : `<div id="lsLiveBody" class="ls-live-body">${live}</div>`;
+    const ev = getNode(fen)?.e || null;
+    return `<div class="ls-origin"><span>Explorador de Lichess \xB7 ${escHTML(level.label.replace("Lichess \xB7 ", ""))}</span><a href="${analysisUrl(fen)}" target="_blank" rel="noopener">Analizar en Lichess \u2197</a></div>
+    ${inner}
+    ${evalHTML(ev, fen)}
+    <div class="ls-token-manage"><button class="link-btn" data-ls="forgetToken">Olvidar token</button> \xB7 <span class="muted">20 peticiones/minuto; resultados en cach\xE9 12 h</span></div>
+    ${lsFooterHTML()}`;
+  }
+  function mastersBodyHTML(fen, t) {
+    const node2 = getNode(fen);
+    const exp = node2?.m || null;
+    const ev = node2?.e || null;
+    return `<div class="ls-origin"><span>Explorador de maestros (Lichess)</span><a href="${analysisUrl(fen)}" target="_blank" rel="noopener">Analizar en Lichess \u2197</a></div>
+    ${explorerBodyHTML(exp, { fen, t })}
+    ${evalHTML(ev, fen)}
+    ${lsSettings.token ? '<div class="ls-token-manage"><button class="link-btn" data-ls="forgetToken">Olvidar token guardado</button></div>' : ""}
+    ${lsFooterHTML()}`;
+  }
+  function lichessPanelHTML(t) {
+    const fen = state.game.fen();
+    const level = levelById(lsSettings.source);
+    const body = level.id === "masters" ? mastersBodyHTML(fen, t) : liveSourceBodyHTML(fen, t, level);
+    return `<section class="ls-card" id="lsCard" data-fen="${escHTML(fen)}">
+    <div class="ls-head">
+      <div class="ls-title"><span class="ls-mark" aria-hidden="true">\u265E</span> Datos de Lichess</div>
+      <span class="ls-fresh" title="\xDAltima actualizaci\xF3n de los datos precalculados (${escHTML(formatDateTime(DATA_GENERATED_AT))})">${timeAgo(DATA_GENERATED_AT)}</span>
+    </div>
+    ${sourceSelectHTML()}
+    <div id="lsStatsBody">${body}</div>
+  </section>`;
+  }
+  function updateLiveBodyDOM() {
+    const box = document.getElementById("lsLiveBody");
+    if (!box) return;
+    const t = lesson();
+    const fen = state.game.fen();
+    const level = levelById(lsSettings.source);
+    const key = `${level.ratings || "all"}|${fen}`;
+    box.innerHTML = liveInnerHTML(key, fen, t);
+  }
+  function syncLichessLive() {
+    const box = document.getElementById("lsLiveBody");
+    const level = levelById(lsSettings.source);
+    if (!box || level.id === "masters" || !lsSettings.token) {
+      if (liveState.key !== null) resetLiveState();
+      if (liveState.timer) {
+        clearTimeout(liveState.timer);
+        liveState.timer = null;
+      }
+      return;
+    }
+    const fen = state.game.fen();
+    const key = `${level.ratings || "all"}|${fen}`;
+    if (liveState.key === key) return;
+    if (liveState.timer) clearTimeout(liveState.timer);
+    const seq = ++liveState.seq;
+    liveState.key = key;
+    liveState.status = "loading";
+    liveState.data = null;
+    liveState.error = null;
+    liveState.errorCode = null;
+    const ratings = level.ratings || "";
+    liveState.timer = setTimeout(async () => {
+      liveState.timer = null;
+      try {
+        const data = await queryLichessExplorer({ fen, ratings, token: lsSettings.token });
+        if (liveState.seq !== seq) return;
+        liveState.status = "ok";
+        liveState.data = data;
+      } catch (err) {
+        if (liveState.seq !== seq) return;
+        liveState.status = "error";
+        liveState.error = err?.message || "Error al consultar el explorador de Lichess.";
+        liveState.errorCode = err?.code || "http";
+      }
+      updateLiveBodyDOM();
+    }, 420);
+  }
+  function saveTokenFromInput() {
+    const input = document.getElementById("lsTokenInput");
+    const token = input?.value?.trim() || "";
+    if (!token) {
+      toast("Pega primero un token de Lichess");
+      return;
+    }
+    lsSettings.token = token;
+    saveLichessSettings();
+    resetLiveState();
+    renderPanel();
+    toast("Token guardado en este navegador");
+  }
+  function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.append(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    } catch {
+    }
+  }
+  var radarState = { tab: lsSettings.liveTab, busy: false, result: null, mode: null, username: null };
+  function radarEls() {
+    return {
+      dialog: $("#radarDialog"),
+      tabs: $("#radarTabs"),
+      user: $("#radarUser"),
+      count: $("#radarCount"),
+      perf: $("#radarPerf"),
+      run: $("#radarRun"),
+      pgn: $("#pgnText"),
+      pgnRun: $("#pgnRun"),
+      pgnFile: $("#pgnFile"),
+      pgnDrop: $("#pgnDrop"),
+      status: $("#radarStatus"),
+      results: $("#radarResults")
+    };
+  }
+  function openRadar() {
+    const r = radarEls();
+    if (!r.dialog) return;
+    setRadarTab(radarState.tab || "user");
+    if (!r.dialog.open) r.dialog.showModal();
+    setTimeout(() => {
+      if (radarState.tab === "user") r.user?.focus();
+      else r.pgn?.focus();
+    }, 60);
+  }
+  function setRadarTab(tab) {
+    radarState.tab = tab === "pgn" ? "pgn" : "user";
+    lsSettings.liveTab = radarState.tab;
+    saveLichessSettings();
+    const r = radarEls();
+    if (!r.dialog) return;
+    $$(".radar-tab", r.dialog).forEach((b) => {
+      const on = b.dataset.radarTab === radarState.tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+    $$(".radar-pane", r.dialog).forEach((p) => {
+      p.hidden = p.dataset.radarPane !== radarState.tab;
+    });
+  }
+  function setRadarStatus(html, type = "") {
+    const el = radarEls().status;
+    if (!el) return;
+    el.className = `radar-status ${type}`.trim();
+    el.innerHTML = html || "";
+  }
+  function setRadarBusy(busy) {
+    radarState.busy = busy;
+    const r = radarEls();
+    [r.run, r.pgnRun].forEach((b) => {
+      if (b) b.disabled = busy;
+    });
+    [r.user, r.count, r.perf, r.pgn, r.pgnFile].forEach((el) => {
+      if (el) el.disabled = busy;
+    });
+  }
+  async function runRadarUser() {
+    if (radarState.busy) return;
+    const r = radarEls();
+    const username = r.user.value.trim();
+    if (!username) {
+      setRadarStatus("Escribe tu usuario de Lichess para empezar.", "warn");
+      r.user.focus();
+      return;
+    }
+    setRadarBusy(true);
+    r.results.innerHTML = "";
+    setRadarStatus(`<i class="spinner"></i> Descargando las \xFAltimas partidas de <b>${escHTML(username)}</b>\u2026`, "loading");
+    try {
+      const { games } = await fetchUserGames(username, {
+        max: Number(r.count.value) || 50,
+        perf: r.perf.value
+      });
+      if (!games.length) {
+        setRadarStatus("No se encontraron partidas rated con esos filtros. Prueba con m\xE1s partidas o con otro ritmo.", "warn");
+        return;
+      }
+      const res = analyzeGames(games, { username });
+      renderRadarResults(res, { mode: "user", username });
+      setRadarStatus(`An\xE1lisis listo: <b>${res.totalGames}</b> partidas de <b>${escHTML(username)}</b>.`, "ok");
+    } catch (err) {
+      setRadarStatus(escHTML(err?.message || "No se pudieron descargar las partidas."), "bad");
+    } finally {
+      setRadarBusy(false);
+    }
+  }
+  async function runRadarPgn() {
+    if (radarState.busy) return;
+    const r = radarEls();
+    const text = r.pgn.value.trim();
+    if (!text) {
+      setRadarStatus("Pega un PGN o elige un archivo .pgn.", "warn");
+      r.pgn.focus();
+      return;
+    }
+    setRadarBusy(true);
+    r.results.innerHTML = "";
+    setRadarStatus('<i class="spinner"></i> Leyendo y analizando el PGN\u2026', "loading");
+    try {
+      await sleep2(30);
+      const { games, skipped, total } = parsePgnGames(text);
+      if (!games.length) {
+        setRadarStatus(
+          total ? "No se pudo leer ninguna partida est\xE1ndar del PGN (revisa que las jugadas sean legales y no sean de variantes)." : "No se encontraron partidas en el texto.",
+          "bad"
+        );
+        return;
+      }
+      const res = analyzeGames(games, { username: null });
+      renderRadarResults(res, { mode: "pgn", skipped, total });
+      setRadarStatus(`An\xE1lisis listo: <b>${res.totalGames}</b> ${res.totalGames === 1 ? "partida" : "partidas"} analizadas.`, "ok");
+    } catch (err) {
+      setRadarStatus(escHTML(err?.message || "No se pudo analizar el PGN."), "bad");
+    } finally {
+      setRadarBusy(false);
+    }
+  }
+  function radarRefHTML(ref) {
+    const resTxt = ref.result === "1/2-1/2" ? "\xBD\u2013\xBD" : ref.result === "*" ? "\u2014" : ref.result;
+    const date = ref.createdAt ? new Date(ref.createdAt).toLocaleDateString("es-ES", { day: "2-digit", month: "short" }) : "";
+    const players = `${escHTML(ref.white)}${ref.whiteRating ? ` <small>${ref.whiteRating}</small>` : ""} \u2013 ${escHTML(ref.black)}${ref.blackRating ? ` <small>${ref.blackRating}</small>` : ""}`;
+    const inner = `<span class="radar-game-res">${resTxt}</span><span class="radar-game-players">${players}</span>${date ? `<span class="radar-game-date">${date}</span>` : ""}`;
+    return ref.url ? `<a class="radar-game" href="${escHTML(ref.url)}" target="_blank" rel="noopener" title="Ver la partida en Lichess">${inner}<span class="rg-link">\u2197</span></a>` : `<div class="radar-game">${inner}</div>`;
+  }
+  function radarTrapCardHTML(s, mode) {
+    const t = s.trap;
+    const pill = (n, cls, label) => n ? `<span class="radar-pill ${cls}">${label} ${n}</span>` : "";
+    const pills = mode === "user" ? `${pill(s.fallen.length, "bad", "Ca\xEDste")}${pill(s.tended.length, "gold", "La tendiste")}${pill(s.avoided.length, "good", "Esquivaste")}${pill(s.opponentAvoided.length, "muted", "Tu rival esquiv\xF3")}` : `${pill(s.fallen.length, "bad", "Cayeron")}${pill(s.avoided.length, "good", "Se salvaron")}`;
+    const refs = mode === "user" ? [...s.fallen, ...s.tended, ...s.avoided].slice(0, 3) : [...s.fallen, ...s.avoided].slice(0, 3);
+    let tip = "";
+    if (mode === "user") {
+      if (s.fallen.length) {
+        tip = `<p class="radar-tip">Ca\xEDste en la celada tras <b>${escHTML(s.fallen[0].played || t.moves[t.criticalPly].san)}</b>. Aprende a detectarla y practica c\xF3mo salvarte.</p>`;
+      } else if (s.tended.length) {
+        tip = `<p class="radar-tip">Reconociste la l\xEDnea y tendiste la celada. Buen ojo.</p>`;
+      } else if (s.avoided.length) {
+        tip = `<p class="radar-tip">Te enfrentaste a la celada y encontraste la defensa.</p>`;
+      } else if (s.opponentAvoided.length) {
+        tip = `<p class="radar-tip">Tu rival esquiv\xF3 la celada.</p>`;
+      }
+    } else if (s.fallen.length) {
+      const victim = s.fallen[0].victimColor || "white";
+      tip = `<p class="radar-tip">Las <b>${sideName(victim)}</b> cayeron en la trampa tras <b>${escHTML(t.moves[t.criticalPly].san)}</b>.</p>`;
+    }
+    const practiceMode = s.fallen.length ? "survive" : "execute";
+    const practiceLabel = s.fallen.length ? "Practicar defensa" : "Practicar ataque";
+    return `<article class="radar-card" data-trap="${s.id}">
+    <div class="radar-card-head">
+      <div><span class="radar-card-kicker">${escHTML(t.eco)} \xB7 ${resultLabel(t)}</span><h4>${escHTML(t.name)}</h4></div>
+      <div class="radar-pills">${pills}</div>
+    </div>
+    ${tip}
+    ${refs.length ? `<div class="radar-games">${refs.map(radarRefHTML).join("")}</div>` : ""}
+    <div class="radar-card-actions">
+      <button class="btn sm" data-radar-practice="${s.id}" data-radar-mode="${practiceMode}">${practiceLabel}</button>
+      <button class="btn ghost sm" data-radar-study="${s.id}">Estudiar celada</button>
+    </div>
+  </article>`;
+  }
+  function radarOpeningCardHTML(o, mode) {
+    const total = o.wins + o.draws + o.losses;
+    const wdl = total ? `<div class="radar-wdl" title="${o.wins} victorias, ${o.draws} tablas, ${o.losses} derrotas"><span class="win">${o.wins}V</span><span class="draw">${o.draws}E</span><span class="loss">${o.losses}D</span></div>` : "";
+    return `<article class="radar-card">
+    <div class="radar-card-head">
+      <div><span class="radar-card-kicker">${escHTML(o.eco)} \xB7 ${o.count} ${o.count === 1 ? "partida" : "partidas"}</span><h4>${escHTML(o.name)}</h4></div>
+      ${wdl}
+    </div>
+    <p class="radar-tip">${o.variations.slice(0, 3).map((v) => `${escHTML(v.name)} <small>(${v.count})</small>`).join(" \xB7 ")}</p>
+    <div class="radar-card-actions"><button class="btn ghost sm" data-radar-opening="${o.id}">Estudiar apertura</button></div>
+  </article>`;
+  }
+  function radarGameRowHTML(g) {
+    const tags = [];
+    if (g.trap) {
+      const t = getTrap(g.trap.id);
+      const cls = g.trap.type === "fell" ? "bad" : g.trap.type === "avoided" ? "good" : "muted";
+      const label = g.trap.type === "fell" ? "celada" : g.trap.type === "avoided" ? "esquiv\xF3" : "se desvi\xF3";
+      tags.push(`<span class="rg-tag ${cls}">${escHTML(t?.name || g.trap.id)} \xB7 ${label}</span>`);
+    }
+    if (g.opening) tags.push(`<span class="rg-tag">${escHTML(g.opening.variationName)}</span>`);
+    const res = g.result === "1/2-1/2" ? "\xBD\u2013\xBD" : g.result === "*" ? "\u2014" : g.result;
+    const names = `${escHTML(g.white)}${g.whiteRating ? ` (${g.whiteRating})` : ""} \u2013 ${escHTML(g.black)}${g.blackRating ? ` (${g.blackRating})` : ""}`;
+    const inner = `<span class="rg-res ${g.userResult ? `res-${g.userResult}` : ""}">${res}</span><span class="rg-names">${names}</span><span class="rg-tags">${tags.join("")}</span>`;
+    return g.url ? `<a class="radar-game-row" href="${escHTML(g.url)}" target="_blank" rel="noopener">${inner}<span class="rg-link">\u2197</span></a>` : `<div class="radar-game-row">${inner}</div>`;
+  }
+  function renderRadarResults(res, { mode, username = null, skipped = 0 }) {
+    radarState.result = res;
+    radarState.mode = mode;
+    radarState.username = username;
+    const el = radarEls().results;
+    if (!el) return;
+    if (!res.totalGames) {
+      el.innerHTML = `<div class="radar-empty">No hay partidas para analizar.</div>`;
+      return;
+    }
+    let html = `<div class="radar-summary">
+      <div><strong>${res.totalGames}</strong><span>partidas analizadas</span></div>
+      <div><strong>${res.totals.trapGames}</strong><span>con celada detectada</span></div>
+      <div><strong>${res.openings.length}</strong><span>aperturas reconocidas</span></div>
+    </div>`;
+    if (skipped) html += `<p class="radar-note">Se ignoraron ${skipped} partidas no est\xE1ndar o con posici\xF3n inicial personalizada.</p>`;
+    const traps = res.traps.slice().sort((a, b) => b.fallen.length * 10 + b.tended.length * 3 + b.avoided.length - (a.fallen.length * 10 + a.tended.length * 3 + a.avoided.length));
+    if (traps.length) {
+      html += `<h3 class="radar-h">Celadas detectadas</h3><div class="radar-grid">${traps.map((s) => radarTrapCardHTML(s, mode)).join("")}</div>`;
+    } else {
+      html += `<div class="radar-empty">No se detect\xF3 ninguna de las ${TRAPS.length} celadas en estas partidas.${mode === "user" ? " Prueba con m\xE1s partidas o con otro ritmo." : ""}</div>`;
+    }
+    if (res.openings.length) {
+      html += `<h3 class="radar-h">Aperturas reconocidas</h3><div class="radar-grid">${res.openings.slice(0, 8).map((o) => radarOpeningCardHTML(o, mode)).join("")}</div>`;
+    }
+    html += `<details class="radar-details"><summary>Ver las ${res.games.length} ${res.games.length === 1 ? "partida analizada" : "partidas analizadas"}</summary>
+      <div class="radar-games-list">${res.games.map(radarGameRowHTML).join("")}</div></details>`;
+    el.innerHTML = html;
+  }
+  function handleRadarResultsClick(e) {
+    const practice = e.target.closest("[data-radar-practice]");
+    if (practice) {
+      const id = practice.dataset.radarPractice;
+      const mode = practice.dataset.radarMode === "execute" ? "execute" : "survive";
+      $("#radarDialog")?.close();
+      selectTrap(id);
+      setMode(mode);
+      return;
+    }
+    const study = e.target.closest("[data-radar-study]");
+    if (study) {
+      $("#radarDialog")?.close();
+      selectTrap(study.dataset.radarStudy);
+      return;
+    }
+    const opening = e.target.closest("[data-radar-opening]");
+    if (opening) {
+      $("#radarDialog")?.close();
+      selectOpening(opening.dataset.radarOpening);
+    }
+  }
+  async function handlePgnFile(file2) {
+    if (!file2) return;
+    try {
+      const text = await file2.text();
+      const r = radarEls();
+      setRadarTab("pgn");
+      r.pgn.value = text;
+      await runRadarPgn();
+    } catch {
+      setRadarStatus("No se pudo leer el archivo.", "bad");
+    }
+  }
+  var THEME_ES = {
+    mateIn1: "Mate en 1",
+    mateIn2: "Mate en 2",
+    mateIn3: "Mate en 3",
+    mateIn4: "Mate en 4",
+    mateIn5: "Mate en 5",
+    mate: "Mate",
+    fork: "Horquilla",
+    pin: "Clavada",
+    skewer: "Rayos X",
+    discoveredAttack: "Ataque a la descubierta",
+    doubleCheck: "Jaque doble",
+    sacrifice: "Sacrificio",
+    deflection: "Desviaci\xF3n",
+    decoy: "Cebo",
+    clearance: "Despeje",
+    interference: "Interferencia",
+    quietMove: "Jugada tranquila",
+    defensiveMove: "Jugada defensiva",
+    attraction: "Atracci\xF3n",
+    promotion: "Coronaci\xF3n",
+    underPromotion: "Subpromoci\xF3n",
+    smotheredMate: "Mate de la coz",
+    backRankMate: "Mate del pasillo",
+    operaMate: "Mate de la \xF3pera",
+    arabianMate: "Mate \xE1rabe",
+    anastasiaMate: "Mate de Anastasia",
+    bodenMate: "Mate de Boden",
+    doubleBishopMate: "Mate de alfiles",
+    hookMate: "Mate del gancho",
+    xRayAttack: "Ataque de rayos X",
+    trappedPiece: "Pieza atrapada",
+    hangingPiece: "Pieza colgada",
+    advancedPawn: "Pe\xF3n avanzado",
+    endgame: "Final",
+    middlegame: "Medio juego",
+    opening: "Apertura",
+    crushing: "Victoria decisiva",
+    advantage: "Ventaja",
+    equality: "Igualdad",
+    enPassant: "Al paso",
+    castling: "Enroque",
+    zugzwang: "Zugzwang",
+    intermezzo: "Jugada intermedia",
+    capturingDefender: "Capturar al defensor",
+    kingsideAttack: "Ataque en el flanco de rey",
+    queensideAttack: "Ataque en el flanco de dama",
+    exposedKing: "Rey expuesto",
+    short: "Soluci\xF3n corta",
+    long: "Soluci\xF3n larga",
+    oneMove: "Una jugada",
+    pawnEndgame: "Final de peones",
+    rookEndgame: "Final de torres",
+    bishopEndgame: "Final de alfiles",
+    knightEndgame: "Final de caballos",
+    queenEndgame: "Final de damas",
+    queenRookEndgame: "Final de dama y torre",
+    rookPawnEndgame: "Final de torre y pe\xF3n"
+  };
+  var themeName = (t) => THEME_ES[t] || t;
+  var dailyPuzzle = null;
+  var liveExtras = { at: 0, channels: null, broadcasts: null, loading: false };
+  function todayISO() {
+    return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  }
+  function openLive() {
+    const dlg = $("#liveDialog");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    const frame = $("#tvFrame");
+    if (frame && !frame.getAttribute("src")) frame.src = tvEmbedUrl;
+    ensureDailyPuzzle();
+    loadLiveExtras();
+  }
+  async function ensureDailyPuzzle() {
+    const box = $("#dailyPuzzle");
+    if (!box) return;
+    if (dailyPuzzle && dailyPuzzle.date === todayISO() && !dailyPuzzle.stale) {
+      renderDailyPuzzle(dailyPuzzle);
+      return;
+    }
+    if (!box.dataset.loading) box.innerHTML = `<div class="ls-loading"><i class="spinner"></i> Cargando puzzle del d\xEDa\u2026</div>`;
+    box.dataset.loading = "1";
+    try {
+      dailyPuzzle = await fetchDailyPuzzle();
+      renderDailyPuzzle(dailyPuzzle);
+    } catch (err) {
+      box.innerHTML = `<div class="ls-error">No se pudo cargar el puzzle del d\xEDa. <a href="${puzzleUrl}" target="_blank" rel="noopener">Abrirlo en Lichess \u2197</a></div>`;
+    } finally {
+      delete box.dataset.loading;
+    }
+  }
+  function renderDailyPuzzle(p) {
+    const box = $("#dailyPuzzle");
+    if (!box) return;
+    const themes = (p.themes || []).slice(0, 5).map((t) => `<span class="theme-tag">${escHTML(themeName(t))}</span>`).join("");
+    box.innerHTML = `<div class="daily-board">${miniBoardHTML(p.fen, { lastMove: p.lastMove })}</div>
+    <div class="daily-info">
+      <div class="daily-meta">
+        ${p.rating ? `<span class="chip-static">Rating ${p.rating}</span>` : ""}
+        ${p.plays ? `<span class="chip-static">${fmtNum(p.plays)} intentos</span>` : ""}
+        ${p.stale ? '<span class="chip-static warn">Guardado sin conexi\xF3n</span>' : ""}
+      </div>
+      <div class="daily-themes">${themes}</div>
+      <p class="muted small">${p.stale ? "Sin conexi\xF3n: mostrando el \xFAltimo puzzle guardado." : "Blancas juegan y ganan. Resu\xE9lvelo en Lichess para sumar tu intento."}</p>
+      <div class="daily-actions">
+        <a class="btn sm" href="${puzzleUrl}" target="_blank" rel="noopener">Resolver en Lichess \u2197</a>
+        <a class="btn ghost sm" href="${analysisUrl(p.fen)}" target="_blank" rel="noopener">Analizar posici\xF3n \u2197</a>
+      </div>
+    </div>`;
+  }
+  var TV_NAMES = {
+    best: "Top",
+    bullet: "Bullet",
+    blitz: "Blitz",
+    rapid: "Rapid",
+    classical: "Cl\xE1sicas",
+    chess960: "Chess960",
+    antichess: "Antichess",
+    atomic: "Atomic",
+    crazyhouse: "Crazyhouse",
+    horde: "Horde",
+    kingOfTheHill: "King of the Hill",
+    racingKings: "Racing Kings",
+    threeCheck: "Three-check",
+    bughouse: "Bughouse"
+  };
+  async function loadLiveExtras() {
+    if (liveExtras.at && Date.now() - liveExtras.at < 6e4 && liveExtras.channels && liveExtras.broadcasts) {
+      renderTvChannels(liveExtras.channels);
+      renderBroadcasts(liveExtras.broadcasts, false);
+      return;
+    }
+    if (liveExtras.loading) return;
+    liveExtras.loading = true;
+    const chEl = $("#tvChannels");
+    const bcEl = $("#broadcasts");
+    if (chEl && !liveExtras.channels) chEl.innerHTML = `<div class="ls-loading"><i class="spinner"></i> Cargando canales\u2026</div>`;
+    if (bcEl) bcEl.innerHTML = `<div class="ls-loading"><i class="spinner"></i> Cargando retransmisiones\u2026</div>`;
+    const [ch, bc] = await Promise.allSettled([fetchTvChannels(), fetchTopBroadcasts()]);
+    liveExtras.channels = ch.status === "fulfilled" ? ch.value : [];
+    liveExtras.broadcasts = bc.status === "fulfilled" ? bc.value : [];
+    liveExtras.at = Date.now();
+    liveExtras.loading = false;
+    renderTvChannels(liveExtras.channels);
+    renderBroadcasts(liveExtras.broadcasts, bc.status !== "fulfilled");
+  }
+  function renderTvChannels(channels) {
+    const el = $("#tvChannels");
+    if (!el) return;
+    if (!channels?.length) {
+      el.innerHTML = "";
+      return;
+    }
+    el.innerHTML = channels.slice(0, 6).map(
+      (c) => `<a class="tv-chip" href="https://lichess.org/${encodeURIComponent(c.gameId)}" target="_blank" rel="noopener" title="Ver la partida en Lichess">
+        <span class="tv-channel">${escHTML(TV_NAMES[c.channel] || c.channel)}</span>
+        <span class="tv-user">${c.title ? `<b>${escHTML(c.title)}</b> ` : ""}${escHTML(c.user)}${c.rating ? ` <small>${c.rating}</small>` : ""}</span>
+      </a>`
+    ).join("");
+  }
+  function renderBroadcasts(list, failed) {
+    const el = $("#broadcasts");
+    if (!el) return;
+    if (failed || !list?.length) {
+      el.innerHTML = `<p class="muted small">No hay retransmisiones disponibles ahora mismo. <a href="https://lichess.org/broadcasts" target="_blank" rel="noopener">Verlas en Lichess \u2197</a></p>`;
+      return;
+    }
+    el.innerHTML = list.map(
+      (b) => `<a class="broadcast-row" href="${escHTML(b.url)}" target="_blank" rel="noopener">
+        <span class="broadcast-name">${escHTML(b.name)}</span>
+        ${b.tc ? `<span class="broadcast-tc">${escHTML(b.tc)}</span>` : ""}
+      </a>`
+    ).join("");
+  }
+  function shareRoundRect(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+  function shareUrl() {
+    return /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}` : "amedgit.github.io/chess_academy";
+  }
+  function buildShareText() {
+    const xp = totalXp();
+    const rank2 = rankFor(xp);
+    const dom = dominatedCount();
+    const od = openingsDone();
+    return `\u265E Trampas de Apertura \u2014 Soy ${rank2.name} con ${xp} XP: ${dom}/${TRAPS.length} celadas dominadas y ${od}/${totalVariations} variantes de apertura. Entrena gratis: ${shareUrl()}`;
+  }
+  function drawShareCard(canvas) {
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width;
+    const H = canvas.height;
+    const xp = totalXp();
+    const rank2 = rankFor(xp);
+    const dom = dominatedCount();
+    const od = openingsDone();
+    const sans = 'Georgia, "Times New Roman", serif';
+    const ui = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+    ctx.clearRect(0, 0, W, H);
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, "#0a0e16");
+    bg.addColorStop(0.55, "#101826");
+    bg.addColorStop(1, "#0a1120");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    let glow = ctx.createRadialGradient(1040, 60, 10, 1040, 60, 560);
+    glow.addColorStop(0, "rgba(231,185,105,0.24)");
+    glow.addColorStop(1, "rgba(231,185,105,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+    glow = ctx.createRadialGradient(40, 620, 10, 40, 620, 520);
+    glow.addColorStop(0, "rgba(90,209,182,0.16)");
+    glow.addColorStop(1, "rgba(90,209,182,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(231,185,105,0.32)";
+    ctx.lineWidth = 2;
+    shareRoundRect(ctx, 16, 16, W - 32, H - 32, 28);
+    ctx.stroke();
+    ctx.fillStyle = "#e7b969";
+    shareRoundRect(ctx, 72, 56, 84, 84, 20);
+    ctx.fill();
+    ctx.fillStyle = "#1b1408";
+    ctx.font = `bold 58px ${sans}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("\u265E", 114, 100);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = "#f4f1ea";
+    ctx.font = `700 27px ${sans}`;
+    ctx.fillText("TRAMPAS DE APERTURA", 176, 92);
+    ctx.fillStyle = "#91a0b8";
+    ctx.font = `500 19px ${ui}`;
+    ctx.fillText("Aperturas y celadas \xB7 Entrenador de ajedrez", 176, 122);
+    ctx.fillStyle = "#e7b969";
+    ctx.font = `700 18px ${ui}`;
+    ctx.fillText("MI RANGO ACTUAL", 74, 214);
+    let rankSize = 102;
+    ctx.font = `700 ${rankSize}px ${sans}`;
+    while (ctx.measureText(rank2.name).width > 590 && rankSize > 54) {
+      rankSize -= 6;
+      ctx.font = `700 ${rankSize}px ${sans}`;
+    }
+    ctx.fillStyle = "#f4d28e";
+    ctx.fillText(rank2.name, 70, 318);
+    ctx.fillStyle = "#e9edf5";
+    ctx.font = `600 34px ${ui}`;
+    ctx.fillText(`${xp} XP`, 74, 380);
+    ctx.fillStyle = "#91a0b8";
+    ctx.font = `700 16px ${ui}`;
+    ctx.fillText("CELADAS DOMINADAS", 74, 438);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#e9edf5";
+    ctx.font = `600 17px ${ui}`;
+    ctx.fillText(`${dom} / ${TRAPS.length}`, 636, 438);
+    ctx.textAlign = "left";
+    shareRoundRect(ctx, 74, 452, 562, 16, 8);
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.fill();
+    const domW = Math.max(0, Math.min(1, dom / TRAPS.length)) * 562;
+    if (domW > 4) {
+      shareRoundRect(ctx, 74, 452, domW, 16, 8);
+      const goldGrad = ctx.createLinearGradient(74, 0, 636, 0);
+      goldGrad.addColorStop(0, "#c9974b");
+      goldGrad.addColorStop(1, "#f4d28e");
+      ctx.fillStyle = goldGrad;
+      ctx.fill();
+    }
+    ctx.fillStyle = "#91a0b8";
+    ctx.font = `500 18px ${ui}`;
+    ctx.fillText(`Variantes de apertura completadas: ${od} / ${totalVariations}`, 74, 506);
+    ctx.fillStyle = "#6d7b91";
+    ctx.font = `500 17px ${ui}`;
+    ctx.fillText("Entrena gratis, sin cuentas y tambi\xE9n sin conexi\xF3n.", 74, 540);
+    const cards = [
+      [`${dom} / ${TRAPS.length}`, "Celadas dominadas"],
+      [`${od} / ${totalVariations}`, "Variantes de apertura"],
+      [`${xp}`, "Experiencia total"]
+    ];
+    cards.forEach(([value, label], i) => {
+      const x = 716;
+      const y = 190 + i * 126;
+      const w = 412;
+      const h = 108;
+      ctx.fillStyle = "rgba(255,255,255,0.04)";
+      shareRoundRect(ctx, x, y, w, h, 20);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.09)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = "#f4d28e";
+      ctx.font = `700 46px ${sans}`;
+      ctx.textAlign = "right";
+      ctx.fillText(value, x + w - 28, y + 62);
+      ctx.fillStyle = "#91a0b8";
+      ctx.font = `600 18px ${ui}`;
+      ctx.fillText(label, x + w - 28, y + 90);
+      ctx.textAlign = "left";
+    });
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(72, 566);
+    ctx.lineTo(1128, 566);
+    ctx.stroke();
+    ctx.fillStyle = "#91a0b8";
+    ctx.font = `600 18px ${ui}`;
+    ctx.fillText(shareUrl(), 72, 596);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#6d7b91";
+    ctx.font = `500 17px ${ui}`;
+    ctx.fillText("Datos de Lichess \xB7 Hecho con \u265E", 1128, 596);
+    ctx.textAlign = "left";
+  }
+  async function shareBlob() {
+    const canvas = $("#shareCanvas");
+    if (!canvas) return null;
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob((b) => resolve(b), "image/png");
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  function openShare() {
+    const help = $("#helpDialog");
+    if (help?.open) help.close();
+    const dlg = $("#shareDialog");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    drawShareCard($("#shareCanvas"));
+    const copyImg = $("#shareCopyImg");
+    const nativeBtn = $("#shareNative");
+    if (copyImg) copyImg.hidden = !(navigator.clipboard && window.ClipboardItem);
+    if (nativeBtn) {
+      nativeBtn.hidden = true;
+      nativeBtn._file = null;
+    }
+    shareBlob().then((blob) => {
+      if (!blob || !navigator.canShare || !navigator.share) return;
+      try {
+        const file2 = new File([blob], "trampas-de-apertura.png", { type: "image/png" });
+        if (navigator.canShare({ files: [file2] })) {
+          nativeBtn.hidden = false;
+          nativeBtn._file = file2;
+        }
+      } catch {
+      }
+    });
+  }
+  async function downloadShare() {
+    const blob = await shareBlob();
+    if (!blob) {
+      toast("No se pudo generar la imagen");
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "trampas-de-apertura.png";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3e3);
+    toast("Tarjeta descargada");
+  }
+  async function copyShareImage() {
+    const blob = await shareBlob();
+    if (!blob || !navigator.clipboard || !window.ClipboardItem) {
+      toast("Tu navegador no permite copiar im\xE1genes");
+      return;
+    }
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      toast("Imagen copiada al portapapeles");
+    } catch {
+      toast("No se pudo copiar la imagen; prueba a descargarla");
+    }
+  }
+  async function nativeShare() {
+    const btn = $("#shareNative");
+    let file2 = btn?._file || null;
+    if (!file2) {
+      const blob = await shareBlob();
+      if (!blob) return;
+      file2 = new File([blob], "trampas-de-apertura.png", { type: "image/png" });
+    }
+    try {
+      await navigator.share({ files: [file2], title: "Trampas de Apertura", text: buildShareText() });
+    } catch (err) {
+      if (err?.name !== "AbortError") toast("No se pudo compartir");
+    }
+  }
+  var ENGINE_LEVELS = {
+    easy: { skill: 1, depth: 4, label: "F\xE1cil" },
+    medium: { skill: 8, depth: 9, label: "Medio" },
+    hard: { skill: 15, depth: 13, label: "Dif\xEDcil" },
+    expert: { skill: 20, depth: 16, label: "Experto" }
+  };
+  var engineBoard = null;
+  var sf = null;
+  var engineState = {
+    open: false,
+    startFen: null,
+    userSide: "white",
+    level: "medium",
+    game: null,
+    history: [],
+    sanHistory: [],
+    busy: false,
+    finished: false,
+    engineReady: false,
+    token: 0,
+    lastMove: null
+  };
+  function engineColor() {
+    return engineState.userSide === "white" ? "w" : "b";
+  }
+  function engineEls() {
+    return {
+      dialog: $("#engineDialog"),
+      status: $("#engineStatus"),
+      statusText: $("#engineStatusText"),
+      eval: $("#engineEval"),
+      evalText: $("#engineEvalText"),
+      evalFill: $("#engineEvalFill"),
+      side: $("#engineSide"),
+      level: $("#engineLevel"),
+      moves: $("#engineMoves")
+    };
+  }
+  function setEngineStatus(type, text) {
+    const e = engineEls();
+    if (!e.status) return;
+    e.status.className = `engine-status ${type || ""}`.trim();
+    e.statusText.textContent = text;
+  }
+  function openEngine() {
+    const e = engineEls();
+    if (!e.dialog || !e.status) return;
+    if (!engineBoard) engineBoard = new Board($("#engineBoard"), { onMove: onEngineBoardMove });
+    engineState.startFen = state.game.fen();
+    engineState.userSide = colorOf(state.game);
+    engineState.level = e.level?.value || "medium";
+    engineState.open = true;
+    if (e.level) e.level.value = engineState.level;
+    if (!e.dialog.open) e.dialog.showModal();
+    startEngineGame();
+    ensureEngine();
+  }
+  async function ensureEngine() {
+    if (!sf) sf = new Stockfish("js/engine/stockfish.js");
+    try {
+      await sf.init();
+      if (!engineState.open) return;
+      engineState.engineReady = true;
+      maybeEngineMove();
+    } catch (err) {
+      if (!engineState.open) return;
+      engineState.engineReady = false;
+      setEngineStatus("error", err?.message || "No se pudo cargar Stockfish. Abre la web por HTTP/HTTPS.");
+    }
+  }
+  function engineEndText() {
+    const g = engineState.game;
+    if (!g) return "";
+    if (g.isCheckmate()) {
+      const loser = g.turn() === "w" ? "white" : "black";
+      return loser === engineState.userSide ? "Jaque mate. Gana Stockfish." : "\xA1Jaque mate! Ganas t\xFA.";
+    }
+    if (g.isStalemate()) return "Tablas por ahogado.";
+    if (g.isThreefoldRepetition()) return "Tablas por triple repetici\xF3n.";
+    if (g.isInsufficientMaterial()) return "Tablas por material insuficiente.";
+    if (g.isDraw()) return "Tablas.";
+    return "Fin de la partida.";
+  }
+  function startEngineGame() {
+    const e = engineEls();
+    engineState.token++;
+    sf?.stop();
+    engineState.game = new Chess(engineState.startFen);
+    engineState.history = [{ fen: engineState.game.fen(), lastMove: null }];
+    engineState.sanHistory = [];
+    engineState.lastMove = null;
+    engineState.busy = false;
+    engineState.finished = false;
+    if (e.moves) e.moves.innerHTML = "";
+    if (e.eval) e.eval.hidden = true;
+    if (e.side) {
+      $$("[data-engine-side]", e.side).forEach((b) => b.classList.toggle("active", b.dataset.engineSide === engineState.userSide));
+    }
+    engineBoard.setOrientation(engineState.userSide);
+    if (engineState.game.isGameOver()) {
+      engineState.finished = true;
+      renderEngineBoard(false);
+      setEngineStatus("warn", "La posici\xF3n ya est\xE1 terminada. Retrocede en la lecci\xF3n para jugar desde otra.");
+      return;
+    }
+    renderEngineBoard(true);
+    if (engineState.game.turn() !== engineColor()) {
+      if (engineState.engineReady) engineThink();
+      else setEngineStatus("think", "Cargando Stockfish\u2026");
+    } else {
+      setEngineStatus("", "Tu turno");
+    }
+  }
+  function renderEngineBoard(allowInteractive = true) {
+    const g = engineState.game;
+    if (!g || !engineBoard) return;
+    const checkSq = g.isCheck() ? kingSquare(g, g.turn()) : null;
+    engineBoard.setPosition(g.fen(), { lastMove: engineState.lastMove, checkSq });
+    engineBoard.setLegalMoves(g.moves({ verbose: true }));
+    const can = allowInteractive && !engineState.busy && !engineState.finished && g.turn() === engineColor();
+    engineBoard.setInteractive(can, can ? g.turn() : null);
+    const side = engineEls().side;
+    if (side) $$("[data-engine-side]", side).forEach((b) => b.classList.toggle("active", b.dataset.engineSide === engineState.userSide));
+  }
+  function renderEngineMoves() {
+    const box = engineEls().moves;
+    if (!box) return;
+    const parts = [];
+    for (let i = 0; i < engineState.sanHistory.length; i += 2) {
+      const opp = engineState.sanHistory[i + 1];
+      parts.push(`<span class="em-pair"><b>${i / 2 + 1}.</b> ${escHTML(engineState.sanHistory[i])}${opp ? ` ${escHTML(opp)}` : ""}</span>`);
+    }
+    box.innerHTML = parts.join("") || '<span class="muted small">Sin jugadas todav\xEDa.</span>';
+    box.scrollTop = box.scrollHeight;
+  }
+  function updateEngineEval(score) {
+    const e = engineEls();
+    if (!e.eval || !e.evalText || !e.evalFill) return;
+    const info = evalInfo(score);
+    if (!info) return;
+    e.eval.hidden = false;
+    e.evalText.textContent = info.text;
+    e.evalText.className = `engine-eval-score ${info.side}`;
+    e.evalFill.style.width = `${info.whitePct}%`;
+  }
+  function maybeEngineMove() {
+    if (!engineState.open || !engineState.engineReady || !engineState.game) return;
+    if (engineState.finished || engineState.busy) return;
+    if (engineState.game.turn() !== engineColor()) engineThink();
+  }
+  async function engineThink() {
+    const g = engineState.game;
+    if (!g || engineState.finished || !engineState.engineReady || !sf) return;
+    engineState.busy = true;
+    const token = ++engineState.token;
+    const sideTurn = g.turn();
+    const level = ENGINE_LEVELS[engineState.level] || ENGINE_LEVELS.medium;
+    renderEngineBoard(false);
+    setEngineStatus("think", "Stockfish pensando\u2026");
+    let best = null;
+    try {
+      best = await sf.go({
+        fen: g.fen(),
+        skill: level.skill,
+        depth: level.depth,
+        onInfo: (info) => {
+          if (token !== engineState.token || !engineState.open) return;
+          let cp = typeof info.cp === "number" ? info.cp : null;
+          let mate = typeof info.mate === "number" ? info.mate : null;
+          if (sideTurn === "b") {
+            if (cp !== null) cp = -cp;
+            if (mate !== null) mate = -mate;
+          }
+          updateEngineEval(mate !== null ? { mate } : { cp });
+        }
+      });
+    } catch {
+      best = null;
+    }
+    if (token !== engineState.token || !engineState.open) return;
+    engineState.busy = false;
+    if (!best) {
+      if (engineState.engineReady) {
+        engineState.finished = true;
+        renderEngineBoard(false);
+        setEngineStatus("warn", "Stockfish no encontr\xF3 jugada.");
+      }
+      return;
+    }
+    let mv = null;
+    try {
+      mv = g.move({ from: best.from, to: best.to, promotion: best.promotion || "q" });
+    } catch {
+      mv = null;
+    }
+    if (!mv) {
+      engineState.finished = true;
+      renderEngineBoard(false);
+      setEngineStatus("bad", "Stockfish devolvi\xF3 una jugada no v\xE1lida.");
+      return;
+    }
+    engineState.lastMove = { from: mv.from, to: mv.to };
+    engineState.sanHistory.push(mv.san);
+    engineState.history.push({ fen: g.fen(), lastMove: engineState.lastMove });
+    soundFor(mv);
+    renderEngineMoves();
+    if (g.isGameOver()) {
+      engineState.finished = true;
+      renderEngineBoard(false);
+      const mate = g.isCheckmate();
+      const userWins = mate && g.turn() !== engineColor();
+      setEngineStatus(mate ? userWins ? "ok" : "bad" : "", engineEndText());
+      return;
+    }
+    renderEngineBoard(true);
+    setEngineStatus("", "Tu turno");
+  }
+  function onEngineBoardMove(from, to, promotion) {
+    const g = engineState.game;
+    if (!g || engineState.busy || engineState.finished) return;
+    if (g.turn() !== engineColor()) return;
+    const legal = g.moves({ verbose: true }).find((m) => m.from === from && m.to === to && (!m.promotion || m.promotion === promotion));
+    if (!legal) return;
+    let mv = null;
+    try {
+      mv = legal.promotion ? g.move({ from, to, promotion: legal.promotion }) : g.move({ from, to });
+    } catch {
+      mv = null;
+    }
+    if (!mv) return;
+    engineState.lastMove = { from: mv.from, to: mv.to };
+    engineState.sanHistory.push(mv.san);
+    engineState.history.push({ fen: g.fen(), lastMove: engineState.lastMove });
+    soundFor(mv);
+    renderEngineMoves();
+    if (g.isGameOver()) {
+      engineState.finished = true;
+      renderEngineBoard(false);
+      const mate = g.isCheckmate();
+      const userWins = mate && g.turn() !== engineColor();
+      setEngineStatus(mate ? userWins ? "ok" : "bad" : "", engineEndText());
+      return;
+    }
+    if (!engineState.engineReady) {
+      setEngineStatus("think", "Cargando Stockfish\u2026");
+      renderEngineBoard(false);
+      ensureEngine().then(maybeEngineMove);
+      return;
+    }
+    renderEngineBoard(false);
+    engineThink();
+  }
+  function engineUndo() {
+    const g = engineState.game;
+    if (!g || engineState.history.length <= 1) return;
+    engineState.token++;
+    sf?.stop();
+    engineState.busy = false;
+    engineState.finished = false;
+    const user = engineColor();
+    do {
+      engineState.history.pop();
+      engineState.sanHistory.pop();
+    } while (engineState.history.length > 1 && new Chess(engineState.history[engineState.history.length - 1].fen).turn() !== user);
+    const top = engineState.history[engineState.history.length - 1];
+    engineState.game = new Chess(top.fen);
+    engineState.lastMove = top.lastMove || null;
+    const e = engineEls();
+    if (e.eval) e.eval.hidden = true;
+    renderEngineMoves();
+    renderEngineBoard(true);
+    if (engineState.game.turn() !== engineColor()) {
+      if (engineState.engineReady) engineThink();
+      else {
+        setEngineStatus("think", "Cargando Stockfish\u2026");
+        renderEngineBoard(false);
+        ensureEngine().then(maybeEngineMove);
+      }
+    } else {
+      setEngineStatus("", "Tu turno");
+    }
+  }
+  function engineSetSide(side) {
+    if (!["white", "black"].includes(side) || engineState.userSide === side) return;
+    engineState.userSide = side;
+    startEngineGame();
+    maybeEngineMove();
+  }
+  function closeEngine() {
+    engineState.open = false;
+    engineState.token++;
+    engineState.busy = false;
+    engineState.finished = false;
+    engineState.engineReady = false;
+    sf?.quit();
+    sf = null;
+  }
+  var extraEventsBound = false;
+  function bindExtraEvents() {
+    if (extraEventsBound) return;
+    extraEventsBound = true;
+    els.panelContent.addEventListener("change", (e2) => {
+      if (e2.target?.id === "lsSource") {
+        lsSettings.source = e2.target.value;
+        saveLichessSettings();
+        resetLiveState();
+        renderPanel();
+      }
+    });
+    els.panelContent.addEventListener("keydown", (e2) => {
+      if (e2.target?.id === "lsTokenInput" && e2.key === "Enter") {
+        e2.preventDefault();
+        saveTokenFromInput();
+      }
+    });
+    els.panelContent.addEventListener("click", (e2) => {
+      const btn = e2.target.closest("[data-ls]");
+      if (!btn) return;
+      const act = btn.dataset.ls;
+      if (act === "saveToken") saveTokenFromInput();
+      else if (act === "forgetToken") {
+        lsSettings.token = "";
+        saveLichessSettings();
+        resetLiveState();
+        renderPanel();
+        toast("Token olvidado");
+      } else if (act === "retry") {
+        resetLiveState();
+        renderPanel();
+      }
+    });
+    const r = radarEls();
+    if (r.dialog) {
+      r.tabs.addEventListener("click", (e2) => {
+        const b = e2.target.closest("[data-radar-tab]");
+        if (b) setRadarTab(b.dataset.radarTab);
+      });
+      r.run.addEventListener("click", runRadarUser);
+      r.pgnRun.addEventListener("click", runRadarPgn);
+      r.user.addEventListener("keydown", (e2) => {
+        if (e2.key === "Enter") {
+          e2.preventDefault();
+          runRadarUser();
+        }
+      });
+      r.results.addEventListener("click", handleRadarResultsClick);
+      r.pgnFile.addEventListener("change", () => {
+        const file2 = r.pgnFile.files?.[0];
+        if (file2) handlePgnFile(file2);
+        r.pgnFile.value = "";
+      });
+      const dropTargets = [r.pgnDrop, r.pgn];
+      dropTargets.forEach((el) => {
+        if (!el) return;
+        el.addEventListener("dragover", (e2) => {
+          e2.preventDefault();
+          r.pgnDrop?.classList.add("drag");
+        });
+        el.addEventListener("dragleave", () => r.pgnDrop?.classList.remove("drag"));
+        el.addEventListener("drop", (e2) => {
+          e2.preventDefault();
+          r.pgnDrop?.classList.remove("drag");
+          const file2 = e2.dataTransfer?.files?.[0];
+          if (file2) handlePgnFile(file2);
+        });
+      });
+    }
+    const tvDlg = $("#liveDialog");
+    if (tvDlg) {
+      tvDlg.addEventListener("close", () => {
+        const frame = $("#tvFrame");
+      });
+    }
+    const shareDlg = $("#shareDialog");
+    if (shareDlg) {
+      $("#shareDownload")?.addEventListener("click", downloadShare);
+      $("#shareCopyImg")?.addEventListener("click", copyShareImage);
+      $("#shareNative")?.addEventListener("click", nativeShare);
+      $("#shareTextBtn")?.addEventListener("click", () => {
+        copyText(buildShareText());
+        toast("Texto copiado");
+      });
+    }
+    const e = engineEls();
+    if (e.dialog) {
+      e.dialog.addEventListener("close", closeEngine);
+      $("#engineReset")?.addEventListener("click", () => {
+        startEngineGame();
+        maybeEngineMove();
+      });
+      $("#engineUndo")?.addEventListener("click", engineUndo);
+      $("#engineFlip")?.addEventListener("click", () => engineBoard?.flip());
+      if (e.level) {
+        e.level.addEventListener("change", () => {
+          engineState.level = e.level.value;
+        });
+      }
+      if (e.side) {
+        e.side.addEventListener("click", (ev) => {
+          const b = ev.target.closest("[data-engine-side]");
+          if (b) engineSetSide(b.dataset.engineSide);
+        });
+      }
+    }
+  }
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    if (!/^https?:$/.test(location.protocol)) return;
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch(() => {
+      });
+    });
+  }
   function openSidebar() {
-    if (!isMobile()) return;
+    if (!isMobile()) {
+      document.body.classList.remove("sidebar-collapsed");
+      els.menuBtn.setAttribute("aria-expanded", "true");
+      saveViewSettings();
+      return;
+    }
     els.sidebar.classList.add("open");
     els.scrim.hidden = false;
     els.menuBtn.setAttribute("aria-expanded", "true");
@@ -8076,8 +10358,29 @@
   function closeSidebar() {
     els.sidebar.classList.remove("open");
     els.scrim.hidden = true;
-    els.menuBtn.setAttribute("aria-expanded", "false");
     document.body.style.overflow = "";
+    els.menuBtn.setAttribute(
+      "aria-expanded",
+      String(isMobile() ? false : !document.body.classList.contains("sidebar-collapsed"))
+    );
+  }
+  function collapseSidebar() {
+    if (isMobile()) {
+      closeSidebar();
+      return;
+    }
+    document.body.classList.add("sidebar-collapsed");
+    els.menuBtn.setAttribute("aria-expanded", "false");
+    saveViewSettings();
+  }
+  function toggleSidebar() {
+    if (isMobile()) {
+      if (els.sidebar.classList.contains("open")) closeSidebar();
+      else openSidebar();
+      return;
+    }
+    if (document.body.classList.contains("sidebar-collapsed")) openSidebar();
+    else collapseSidebar();
   }
   function toggleSound() {
     store.sound = !store.sound;

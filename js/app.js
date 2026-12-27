@@ -3,6 +3,32 @@ import { TRAPS, FAMILIES, getTrap, sideName, opposite } from './data.js';
 import { OPENINGS, getOpening, getVariation, openingKey, totalVariations, allVariations } from './openings.js';
 import { Board, pieceSrc } from './board.js';
 import { Sound } from './sound.js';
+import {
+  getNode,
+  evalInfo,
+  pvToSan,
+  statsOf,
+  moveStats,
+  analysisUrl,
+  LI_LEVELS,
+  levelById,
+  queryLichessExplorer,
+  fetchDailyPuzzle,
+  fetchUserGames,
+  fetchTvChannels,
+  fetchTopBroadcasts,
+  miniBoardHTML,
+  DATA_GENERATED_AT,
+  puzzleUrl,
+  tvEmbedUrl,
+  tokenCreateUrl,
+  formatDateTime,
+  timeAgo,
+  fmtNum,
+  fmtPct,
+} from './lichess.js';
+import { analyzeGames, parsePgnGames } from './radar.js';
+import { Stockfish } from './engine.js';
 
 /* ============================================================
    Constantes
@@ -82,6 +108,7 @@ const state = {
   query: '',
   family: 'all',
   pendingOnly: false,
+  popularOnly: false,
 };
 
 function currentVariation() {
@@ -150,6 +177,76 @@ function saveStore() {
 
 let store = loadStore();
 
+/* ---------- Ajustes de Lichess (fuente del explorador y token opcional) ---------- */
+const LICHESS_SETTINGS_KEY = 'trampas-lichess-v1';
+function loadLichessSettings() {
+  const fresh = { source: 'masters', token: '', liveTab: 'user' };
+  try {
+    const raw = JSON.parse(localStorage.getItem(LICHESS_SETTINGS_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return fresh;
+    return {
+      source: LI_LEVELS.some((l) => l.id === raw.source) ? raw.source : 'masters',
+      token: typeof raw.token === 'string' ? raw.token : '',
+      liveTab: raw.liveTab === 'pgn' ? 'pgn' : 'user',
+    };
+  } catch {
+    return fresh;
+  }
+}
+function saveLichessSettings() {
+  try {
+    localStorage.setItem(LICHESS_SETTINGS_KEY, JSON.stringify(lsSettings));
+  } catch {
+    /* sin almacenamiento */
+  }
+}
+let lsSettings = loadLichessSettings();
+
+/* ---------- Ajustes de vista (tablero grande, tema y biblioteca) ---------- */
+const VIEW_SETTINGS_KEY = 'trampas-view-v1';
+const BOARD_THEMES = [
+  { id: 'verde', name: 'Verde clásico' },
+  { id: 'madera', name: 'Madera' },
+  { id: 'azul', name: 'Azul noche' },
+  { id: 'piedra', name: 'Piedra' },
+];
+function loadViewSettings() {
+  const fresh = { theme: 'verde', sidebarCollapsed: false };
+  try {
+    const raw = JSON.parse(localStorage.getItem(VIEW_SETTINGS_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return fresh;
+    return {
+      theme: BOARD_THEMES.some((t) => t.id === raw.theme) ? raw.theme : 'verde',
+      sidebarCollapsed: !!raw.sidebarCollapsed,
+    };
+  } catch {
+    return fresh;
+  }
+}
+let viewSettings = loadViewSettings();
+function saveViewSettings() {
+  if (!isMobile()) viewSettings.sidebarCollapsed = document.body.classList.contains('sidebar-collapsed');
+  try {
+    localStorage.setItem(VIEW_SETTINGS_KEY, JSON.stringify(viewSettings));
+  } catch {
+    /* sin almacenamiento */
+  }
+}
+function applyBoardTheme(id) {
+  const t = BOARD_THEMES.find((x) => x.id === id) || BOARD_THEMES[0];
+  viewSettings.theme = t.id;
+  document.documentElement.dataset.board = t.id;
+  return t;
+}
+function cycleBoardTheme() {
+  const i = BOARD_THEMES.findIndex((t) => t.id === viewSettings.theme);
+  const next = BOARD_THEMES[(i + 1) % BOARD_THEMES.length];
+  applyBoardTheme(next.id);
+  saveViewSettings();
+  renderEvalRail();
+  toast(`Tema del tablero: ${next.name}`);
+}
+
 const record = (id = state.trapId) => store.traps[id] || {};
 const isDominated = (id) => {
   const r = record(id);
@@ -191,6 +288,54 @@ function lineState(n, t = lesson()) {
   let last = null;
   for (let i = 0; i < n; i++) last = game.move(t.moves[i].san);
   return { game, last };
+}
+
+function fenAfterMoves(moves, n) {
+  const game = new Chess();
+  for (let i = 0; i < n; i++) game.move(moves[i].san);
+  return game.fen();
+}
+
+/* ---------- Popularidad según la base de maestros (datos precalculados) ---------- */
+let popularityCache = null;
+function popularity() {
+  if (popularityCache) return popularityCache;
+  const traps = {};
+  for (const t of TRAPS) {
+    const criticalFen = fenAfterMoves(t.moves, t.criticalPly);
+    const exp = getNode(criticalFen)?.m || null;
+    const st = statsOf(exp);
+    const blunder = t.moves[t.criticalPly]?.san || '';
+    const ms = moveStats(exp, blunder);
+    const safePct = (t.safe || []).reduce((n, s) => n + moveStats(exp, s.san).pct, 0);
+    traps[t.id] = { weight: st.total, fallPct: ms.pct, safePct, blunder, criticalFen, exp };
+  }
+  const openings = {};
+  for (const o of OPENINGS) {
+    let best = { weight: 0, variation: null, finalFen: '' };
+    for (const v of o.variations) {
+      const finalFen = fenAfterMoves(v.line, v.line.length);
+      const total = statsOf(getNode(finalFen)?.m || null).total;
+      if (total > best.weight) best = { weight: total, variation: v, finalFen };
+    }
+    openings[o.id] = best;
+  }
+  const median = (arr) => {
+    const positive = arr.filter((n) => n > 0).sort((a, b) => a - b);
+    return positive.length ? positive[Math.floor(positive.length / 2)] : Infinity;
+  };
+  const trapThreshold = median(Object.values(traps).map((x) => x.weight));
+  const openThreshold = median(Object.values(openings).map((x) => x.weight));
+  popularityCache = { traps, openings, trapThreshold, openThreshold };
+  return popularityCache;
+}
+function isTrapPopular(t) {
+  const p = popularity();
+  return p.traps[t.id].weight > 0 && p.traps[t.id].weight >= p.trapThreshold;
+}
+function isOpeningPopular(o) {
+  const p = popularity();
+  return p.openings[o.id].weight > 0 && p.openings[o.id].weight >= p.openThreshold;
 }
 
 function kingSquare(game, color) {
@@ -269,6 +414,13 @@ const els = {
   familyChips: $('#familyChips'),
   searchInput: $('#searchInput'),
   pendingBtn: $('#pendingBtn'),
+  popularBtn: $('#popularBtn'),
+  radarBtn: $('#radarBtn'),
+  liveBtn: $('#liveBtn'),
+  analyzeLink: $('#analyzeLink'),
+  engineBtn: $('#engineBtn'),
+  themeBtn: $('#themeBtn'),
+  shareBtn: $('#shareBtn'),
   sidebar: $('#sidebar'),
   scrim: $('#scrim'),
   menuBtn: $('#menuBtn'),
@@ -308,6 +460,13 @@ function init() {
   document.body.classList.toggle('muted', !store.sound);
   sound.enabled = store.sound;
 
+  // Vista: tema del tablero y biblioteca plegada (solo escritorio)
+  applyBoardTheme(viewSettings.theme);
+  if (viewSettings.sidebarCollapsed && !isMobile()) document.body.classList.add('sidebar-collapsed');
+  if (els.menuBtn) {
+    els.menuBtn.setAttribute('aria-expanded', String(isMobile() ? false : !viewSettings.sidebarCollapsed));
+  }
+
   board = new Board(els.board, { onMove: onBoardMove });
   const totalPlies =
     TRAPS.reduce((n, t) => n + t.moves.length, 0) +
@@ -328,6 +487,7 @@ function init() {
   renderStats();
   selectTrap(TRAPS[0].id);
   preloadPieces();
+  registerServiceWorker();
 
   if (!store.welcomed) {
     setTimeout(() => {
@@ -352,9 +512,13 @@ function showDialog(id) {
    Eventos
    ============================================================ */
 function bindEvents() {
-  els.menuBtn.addEventListener('click', openSidebar);
-  els.closeSidebar.addEventListener('click', closeSidebar);
+  els.menuBtn.addEventListener('click', toggleSidebar);
+  els.closeSidebar.addEventListener('click', () => {
+    if (isMobile()) closeSidebar();
+    else collapseSidebar();
+  });
   els.scrim.addEventListener('click', closeSidebar);
+  if (els.themeBtn) els.themeBtn.addEventListener('click', cycleBoardTheme);
   els.soundBtn.addEventListener('click', toggleSound);
   els.helpBtn.addEventListener('click', () => showDialog('helpDialog'));
   els.flipBtn.addEventListener('click', flipBoard);
@@ -393,6 +557,17 @@ function bindEvents() {
     els.pendingBtn.setAttribute('aria-pressed', String(state.pendingOnly));
     renderLibrary();
   });
+
+  els.popularBtn.addEventListener('click', () => {
+    state.popularOnly = !state.popularOnly;
+    els.popularBtn.setAttribute('aria-pressed', String(state.popularOnly));
+    renderLibrary();
+  });
+
+  els.radarBtn.addEventListener('click', openRadar);
+  els.liveBtn.addEventListener('click', openLive);
+  if (els.shareBtn) els.shareBtn.addEventListener('click', openShare);
+  if (els.engineBtn) els.engineBtn.addEventListener('click', openEngine);
 
   els.trapList.addEventListener('click', (e) => {
     const b = e.target.closest('[data-id]');
@@ -471,14 +646,23 @@ function bindEvents() {
     store.welcomed = true;
     saveStore();
     els.welcomeDialog.close();
-    if (isMobile()) openSidebar();
+    openSidebar();
   });
   els.resetBtn.addEventListener('click', resetProgress);
 
   document.addEventListener('keydown', onKeydown);
   window.addEventListener('resize', () => {
-    if (!isMobile()) closeSidebar();
+    if (!isMobile()) {
+      els.sidebar.classList.remove('open');
+      els.scrim.hidden = true;
+      document.body.style.overflow = '';
+    }
+    els.menuBtn.setAttribute(
+      'aria-expanded',
+      String(isMobile() ? els.sidebar.classList.contains('open') : !document.body.classList.contains('sidebar-collapsed')),
+    );
   });
+  bindExtraEvents();
 }
 
 function onKeydown(e) {
@@ -572,8 +756,10 @@ function setView(view) {
   state.query = '';
   state.family = 'all';
   state.pendingOnly = false;
+  state.popularOnly = false;
   els.searchInput.value = '';
   els.pendingBtn.setAttribute('aria-pressed', 'false');
+  if (els.popularBtn) els.popularBtn.setAttribute('aria-pressed', 'false');
   resetRound();
   state.orientation = modeOrientation();
   renderViewChrome();
@@ -751,6 +937,7 @@ function flipBoard() {
   if (!board) return;
   board.flip();
   state.orientation = board.orientation;
+  renderEvalRail();
 }
 
 /* ============================================================
@@ -1714,7 +1901,53 @@ function updateModeTabs() {
   });
 }
 
+function syncAnalyzeLink() {
+  if (els.analyzeLink) {
+    try {
+      els.analyzeLink.href = analysisUrl(state.game.fen());
+    } catch {
+      /* posición no válida */
+    }
+  }
+  updateStageEval();
+}
+
+function updateStageEval() {
+  const el = $('#stageEval');
+  if (!el) return;
+  const info = evalInfo(getNode(state.game.fen())?.e || null);
+  if (!info) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.textContent = info.text;
+  el.className = `badge eval-badge ${info.side}`;
+  el.title = `Evaluación Stockfish (nube, desde el punto de vista de las blancas): ${info.text}`;
+}
+
+function renderEvalRail() {
+  const rail = $('#evalRail');
+  if (!rail) return;
+  const fill = $('#evalFill');
+  const fen = state.game.fen();
+  const ev = getNode(fen)?.e || null;
+  const info = evalInfo(ev);
+  rail.classList.toggle('empty', !info);
+  rail.classList.toggle('flipped', state.orientation === 'black');
+  if (info) {
+    if (fill) fill.style.height = `${Math.max(2, Math.min(98, info.whitePct))}%`;
+    rail.title = `Stockfish (nube, desde el punto de vista de las blancas): ${info.text}${ev?.d ? ` · profundidad ${ev.d}` : ''}`;
+    rail.setAttribute('aria-label', `Evaluación Stockfish: ${info.text}`);
+  } else {
+    if (fill) fill.style.height = '50%';
+    rail.title = 'Sin evaluación en la nube para esta posición';
+    rail.setAttribute('aria-label', 'Evaluación de Stockfish no disponible');
+  }
+}
+
 function renderStage() {
+  syncAnalyzeLink();
   if (state.view === 'openings') {
     const { opening, variation } = currentVariation();
     els.stageEco.textContent = variation.eco;
@@ -1778,12 +2011,15 @@ function renderLibrary() {
     return;
   }
   const q = state.query.trim().toLowerCase();
-  const list = TRAPS.filter((t) => {
+  const pop = popularity();
+  let list = TRAPS.filter((t) => {
     if (state.family !== 'all' && t.family !== state.family) return false;
     if (state.pendingOnly && isDominated(t.id)) return false;
+    if (state.popularOnly && !isTrapPopular(t)) return false;
     if (!q) return true;
     return `${t.name} ${t.eco} ${t.tagline} ${famName(t.family)}`.toLowerCase().includes(q);
   });
+  if (state.popularOnly) list = list.slice().sort((a, b) => pop.traps[b.id].weight - pop.traps[a.id].weight);
   els.resultCount.textContent = `${list.length} trampa${list.length === 1 ? '' : 's'}`;
   if (!list.length) {
     els.trapList.innerHTML = `<div class="trap-empty">No hay trampas con esos filtros.<br />Prueba a quitar el filtro.</div>`;
@@ -1794,11 +2030,16 @@ function renderLibrary() {
       const i = TRAPS.indexOf(t);
       const r = record(t.id);
       const active = t.id === state.trapId;
+      const p = pop.traps[t.id];
+      const popular = isTrapPopular(t);
+      const popTitle = p.weight
+        ? `Maestros: ${fmtNum(p.weight)} partidas llegan a la posición crítica · ${fmtPct(p.fallPct)} juega el error`
+        : 'Sin partidas de maestros en la posición crítica';
       return `<button class="trap-card ${active ? 'active' : ''}" data-id="${t.id}" ${active ? 'aria-current="true"' : ''}>
         <span class="trap-num">${String(i + 1).padStart(2, '0')}</span>
         <span class="trap-main">
-          <span class="trap-name">${t.name}</span>
-          <span class="trap-sub"><span class="eco">${t.eco}</span><span class="dot">·</span>${resultLabel(t)}<span class="dot">·</span>${sideName(t.side)}</span>
+          <span class="trap-name">${t.name}${popular ? `<span class="pop-mark" title="${popTitle}">🔥</span>` : ''}</span>
+          <span class="trap-sub" title="${popTitle}"><span class="eco">${t.eco}</span><span class="dot">·</span>${resultLabel(t)}<span class="dot">·</span>${sideName(t.side)}</span>
         </span>
         <span class="pips" title="Aprender · Atacar · Defenderte">
           <i class="pip ${r.learned ? 'on learned' : ''}"></i>
@@ -1813,15 +2054,18 @@ function renderLibrary() {
 
 function renderOpeningsList() {
   const q = state.query.trim().toLowerCase();
-  const list = OPENINGS.filter((o) => {
+  const pop = popularity();
+  let list = OPENINGS.filter((o) => {
     if (state.family !== 'all' && o.family !== state.family) return false;
     if (state.pendingOnly && openingDoneCount(o) === o.variations.length) return false;
+    if (state.popularOnly && !isOpeningPopular(o)) return false;
     if (!q) return true;
     const hay = `${o.name} ${o.eco} ${o.tagline} ${famName(o.family)} ${o.variations
       .map((v) => `${v.name} ${v.eco}`)
       .join(' ')}`.toLowerCase();
     return hay.includes(q);
   });
+  if (state.popularOnly) list = list.slice().sort((a, b) => pop.openings[b.id].weight - pop.openings[a.id].weight);
   els.resultCount.textContent = `${list.length} apertura${list.length === 1 ? '' : 's'}`;
   if (!list.length) {
     els.trapList.innerHTML = `<div class="trap-empty">No hay aperturas con esos filtros.<br />Prueba a quitar el filtro.</div>`;
@@ -1832,11 +2076,16 @@ function renderOpeningsList() {
       const i = OPENINGS.indexOf(o);
       const done = openingDoneCount(o);
       const active = o.id === state.openingId;
+      const p = pop.openings[o.id];
+      const popular = isOpeningPopular(o);
+      const popTitle = p.weight
+        ? `Maestros: ${fmtNum(p.weight)} partidas llegan al final de ${p.variation?.name || 'la línea'}`
+        : 'Sin partidas de maestros al final de la línea';
       return `<button class="trap-card ${active ? 'active' : ''}" data-id="${o.id}" ${active ? 'aria-current="true"' : ''}>
         <span class="trap-num">${String(i + 1).padStart(2, '0')}</span>
         <span class="trap-main">
-          <span class="trap-name">${o.name}</span>
-          <span class="trap-sub"><span class="eco">${o.eco}</span><span class="dot">·</span>${o.variations.length} variantes<span class="dot">·</span>${sideName(o.side)}</span>
+          <span class="trap-name">${o.name}${popular ? `<span class="pop-mark" title="${popTitle}">🔥</span>` : ''}</span>
+          <span class="trap-sub" title="${popTitle}"><span class="eco">${o.eco}</span><span class="dot">·</span>${o.variations.length} variantes<span class="dot">·</span>${sideName(o.side)}</span>
         </span>
         <span class="open-count ${done ? '' : 'zero'}" title="${done} de ${o.variations.length} variantes completadas">${done}/${o.variations.length}</span>
       </button>`;
@@ -1880,6 +2129,7 @@ function renderBoard() {
   board.setInteractive(can, can ? game.turn() : null);
   const annotation = state.mode === 'learn' && state.cursor > 0 ? t.moves[state.cursor - 1] : null;
   board.setAnnotations(annotation?.arrows || [], annotation?.circles || []);
+  renderEvalRail();
 }
 
 function renderStatus() {
@@ -1987,6 +2237,7 @@ function renderPanel() {
   const log = els.panelContent.querySelector('.log');
   if (log) log.scrollTop = log.scrollHeight;
   renderPanelFoot(t);
+  syncLichessLive();
 }
 
 function renderPanelFoot(t) {
@@ -2101,6 +2352,7 @@ function learnHTML(t) {
       ${moveListHTML(t)}
     </div>
     ${finished ? `<div class="finish-card"><h4>Final de la línea</h4><p>${t.finishNote}</p></div>` : ''}
+    ${lichessPanelHTML(t)}
     ${badgesHTML()}`;
 }
 
@@ -2195,6 +2447,7 @@ function openingLessonHTML(t) {
       ${moveListHTML(t)}
     </div>
     ${finished ? `<div class="finish-card"><h4>Posición resultante</h4><p>${variation.finish}</p></div>` : ''}
+    ${lichessPanelHTML(t)}
     ${badgesHTML()}`;
 }
 
@@ -2258,10 +2511,1477 @@ function openingPracticeHTML(t) {
 }
 
 /* ============================================================
+   Datos de Lichess en el panel de lección
+   ============================================================ */
+const escHTML = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const liveState = { key: null, status: 'idle', data: null, error: null, errorCode: null, timer: null, seq: 0 };
+
+function resetLiveState() {
+  if (liveState.timer) clearTimeout(liveState.timer);
+  liveState.timer = null;
+  liveState.seq++;
+  liveState.key = null;
+  liveState.status = 'idle';
+  liveState.data = null;
+  liveState.error = null;
+  liveState.errorCode = null;
+}
+
+function sourceSelectHTML() {
+  return `<label class="ls-source"><span>Base de datos</span><select id="lsSource" aria-label="Base de datos del explorador">${LI_LEVELS.map(
+    (l) => `<option value="${l.id}" ${lsSettings.source === l.id ? 'selected' : ''}>${escHTML(l.label)}</option>`,
+  ).join('')}</select></label>`;
+}
+
+function wdlBarHTML(st) {
+  if (!st.total) return '';
+  return `<div class="wdl-bar" aria-hidden="true"><i class="wdl-w" style="width:${st.wPct}%"></i><i class="wdl-d" style="width:${st.dPct}%"></i><i class="wdl-b" style="width:${st.bPct}%"></i></div>
+    <div class="wdl-legend"><span><b class="dot-w"></b>Blancas ${fmtPct(st.wPct)}</span><span><b class="dot-d"></b>Tablas ${fmtPct(st.dPct)}</span><span><b class="dot-b"></b>Negras ${fmtPct(st.bPct)}</span></div>`;
+}
+
+function movesRowsHTML(exp, nextSan) {
+  const st = statsOf(exp);
+  if (!st.total || !exp?.mv?.length) return '';
+  const rows = exp.mv.slice(0, 4).map((m) => {
+    const tot = m.w + m.d + m.b;
+    const share = (tot / st.total) * 100;
+    const w = tot ? (m.w / tot) * 100 : 0;
+    const d = tot ? (m.d / tot) * 100 : 0;
+    const b = Math.max(0, 100 - w - d);
+    const isNext = m.san === nextSan;
+    return `<div class="ls-mv ${isNext ? 'is-next' : ''}">
+      <span class="ls-mv-san">${escHTML(m.san)}${isNext ? '<em>línea</em>' : ''}</span>
+      <span class="ls-mv-share">${fmtPct(share)}</span>
+      <span class="ls-mv-res" title="Con ${escHTML(m.san)}: blancas ${fmtPct(w)} · tablas ${fmtPct(d)} · negras ${fmtPct(b)}"><i class="w" style="width:${w}%"></i><i class="d" style="width:${d}%"></i><i class="b" style="width:${b}%"></i></span>
+    </div>`;
+  });
+  return `<div class="ls-moves"><div class="ls-sub">Jugadas más frecuentes <span class="ls-legend"><i class="dot-w"></i>B <i class="dot-d"></i>T <i class="dot-b"></i>N</span></div>${rows.join('')}</div>`;
+}
+
+function evalHTML(ev, fen) {
+  const info = evalInfo(ev);
+  if (!info) {
+    return `<div class="ls-eval missing"><span>Sin evaluación en la nube para esta posición.</span> <a href="${analysisUrl(fen)}" target="_blank" rel="noopener">Analizar en Lichess ↗</a></div>`;
+  }
+  const pv = pvToSan(fen, ev.pv);
+  return `<div class="ls-eval">
+    <div class="ls-eval-head"><span class="ls-sub">Stockfish · nube</span><strong class="ls-eval-score ${info.side}">${info.text}</strong></div>
+    <div class="eval-track" title="Evaluación desde el punto de vista de las blancas"><i style="width:${info.whitePct}%"></i></div>
+    <div class="ls-eval-pv">${pv.slice(0, 6).map(escHTML).join(' ')}${ev.d ? `<span class="muted"> · profundidad ${ev.d}</span>` : ''}</div>
+  </div>`;
+}
+
+function gamesHTML(exp) {
+  if (!exp?.tg?.length) return '';
+  return `<div class="ls-games"><div class="ls-sub">Partidas reales</div>${exp.tg
+    .slice(0, 3)
+    .map((g) => {
+      const res = g.winner === 'draw' ? '½–½' : g.winner === 'white' ? '1–0' : '0–1';
+      return `<a class="ls-game" href="https://lichess.org/${encodeURIComponent(g.id)}" target="_blank" rel="noopener" title="Ver la partida en Lichess">
+        <span class="ls-game-p"><b>${escHTML(g.white)}</b>${g.whiteRating ? `<small>${g.whiteRating}</small>` : ''}</span>
+        <span class="ls-game-r">${res}</span>
+        <span class="ls-game-p right">${g.blackRating ? `<small>${g.blackRating}</small>` : ''}<b>${escHTML(g.black)}</b></span>
+        <span class="ls-game-y">${g.year || ''}</span>
+      </a>`;
+    })
+    .join('')}</div>`;
+}
+
+function thermometerHTML(t, exp, who = 'los maestros') {
+  const st = statsOf(exp);
+  if (!st.total || t.criticalPly == null) return '';
+  const blunder = t.moves[t.criticalPly];
+  const ms = moveStats(exp, blunder.san);
+  const safes = (t.safe || []).map((s) => ({ san: s.san, pct: moveStats(exp, s.san).pct }));
+  const hot = ms.pct >= 10 ? 'hot' : ms.pct >= 3 ? 'warm' : '';
+  return `<div class="ls-thermo ${hot}">
+    <div class="ls-thermo-main"><span class="ls-thermo-fire" aria-hidden="true">🔥</span>
+      <div><strong>${fmtPct(ms.pct)}</strong><span>de ${who} que llegan aquí juegan <b>${escHTML(blunder.san)}</b> y caen en la trampa</span></div>
+    </div>
+    ${safes.length ? `<div class="ls-thermo-safe"><span class="ls-sub">Se salvan con</span>${safes.map((s) => `<span class="safe-pill">${escHTML(s.san)} <b>${s.pct > 0 ? fmtPct(s.pct) : '—'}</b></span>`).join('')}</div>` : ''}
+  </div>`;
+}
+
+function lineFrequencyHTML(t, exp) {
+  const st = statsOf(exp);
+  const next = t.moves[state.cursor];
+  if (!st.total || !next) return '';
+  const ms = moveStats(exp, next.san);
+  if (!ms.found) {
+    return `<div class="ls-note">La jugada de la línea, <b>${escHTML(next.san)}</b>, no está entre las más jugadas en esta posición.</div>`;
+  }
+  return `<div class="ls-note">La jugada de la línea, <b>${escHTML(next.san)}</b>, la elige el <b>${fmtPct(ms.pct)}</b> de las partidas que llegan a esta posición.</div>`;
+}
+
+function explorerBodyHTML(exp, { fen, t, who = 'los maestros', emptyMsg = 'Sin partidas de maestros en esta posición.' }) {
+  const st = statsOf(exp);
+  if (!exp || !st.total) return `<div class="ls-note muted">${escHTML(emptyMsg)}</div>`;
+  const nextSan = t?.moves?.[state.cursor]?.san;
+  const isTrapCritical = !t?.isOpening && state.mode === 'learn' && state.cursor === t?.criticalPly;
+  return `<div class="ls-stats">
+      <div class="ls-stats-head"><span><b>${fmtNum(st.total)}</b> partidas</span><span class="muted">desde la posición actual</span></div>
+      ${wdlBarHTML(st)}
+    </div>
+    ${isTrapCritical ? thermometerHTML(t, exp, who) : ''}
+    ${!isTrapCritical ? lineFrequencyHTML(t, exp) : ''}
+    ${movesRowsHTML(exp, nextSan)}
+    ${gamesHTML(exp)}`;
+}
+
+function lsFooterHTML() {
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  return `<div class="ls-foot">Datos actualizados ${timeAgo(DATA_GENERATED_AT)} <span class="muted">(${formatDateTime(DATA_GENERATED_AT)}${offline ? ' · sin conexión' : ''})</span> · <a href="https://lichess.org" target="_blank" rel="noopener">Lichess</a></div>`;
+}
+
+function tokenBoxHTML() {
+  return `<div class="ls-token-box">
+    <p><b>El explorador de partidas de Lichess pide autenticación</b> desde 2026. Pega un token personal para ver estadísticas por nivel. Se guarda solo en este navegador; la web no tiene servidor propio.</p>
+    <div class="ls-token-row">
+      <input id="lsTokenInput" type="password" placeholder="Token personal de Lichess" autocomplete="off" spellcheck="false" aria-label="Token de Lichess" />
+      <button class="btn sm" data-ls="saveToken">Guardar</button>
+    </div>
+    <p class="muted small">Créalo en <a href="${tokenCreateUrl}" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> y vuelve aquí. Sin token puedes seguir usando la base de maestros (sin cuenta).</p>
+  </div>`;
+}
+
+function liveInnerHTML(key, fen, t) {
+  if (liveState.key === key && liveState.status === 'ok') {
+    return explorerBodyHTML(liveState.data, {
+      fen,
+      t,
+      who: 'los jugadores de este nivel',
+      emptyMsg: 'Sin partidas en esta base de datos para esta posición.',
+    });
+  }
+  if (liveState.key === key && liveState.status === 'error') {
+    return `<div class="ls-error">${escHTML(liveState.error)} <button class="btn ghost sm" data-ls="retry">Reintentar</button></div>`;
+  }
+  return `<div class="ls-loading"><i class="spinner"></i> Consultando el explorador de Lichess…</div>`;
+}
+
+function liveSourceBodyHTML(fen, t, level) {
+  if (!lsSettings.token) return `${tokenBoxHTML()}${lsFooterHTML()}`;
+  const key = `${level.ratings || 'all'}|${fen}`;
+  const live = liveInnerHTML(key, fen, t);
+  const inner = liveState.key === key && liveState.status === 'error' ? live : `<div id="lsLiveBody" class="ls-live-body">${live}</div>`;
+  const ev = getNode(fen)?.e || null;
+  return `<div class="ls-origin"><span>Explorador de Lichess · ${escHTML(level.label.replace('Lichess · ', ''))}</span><a href="${analysisUrl(fen)}" target="_blank" rel="noopener">Analizar en Lichess ↗</a></div>
+    ${inner}
+    ${evalHTML(ev, fen)}
+    <div class="ls-token-manage"><button class="link-btn" data-ls="forgetToken">Olvidar token</button> · <span class="muted">20 peticiones/minuto; resultados en caché 12 h</span></div>
+    ${lsFooterHTML()}`;
+}
+
+function mastersBodyHTML(fen, t) {
+  const node = getNode(fen);
+  const exp = node?.m || null;
+  const ev = node?.e || null;
+  return `<div class="ls-origin"><span>Explorador de maestros (Lichess)</span><a href="${analysisUrl(fen)}" target="_blank" rel="noopener">Analizar en Lichess ↗</a></div>
+    ${explorerBodyHTML(exp, { fen, t })}
+    ${evalHTML(ev, fen)}
+    ${lsSettings.token ? '<div class="ls-token-manage"><button class="link-btn" data-ls="forgetToken">Olvidar token guardado</button></div>' : ''}
+    ${lsFooterHTML()}`;
+}
+
+function lichessPanelHTML(t) {
+  const fen = state.game.fen();
+  const level = levelById(lsSettings.source);
+  const body = level.id === 'masters' ? mastersBodyHTML(fen, t) : liveSourceBodyHTML(fen, t, level);
+  return `<section class="ls-card" id="lsCard" data-fen="${escHTML(fen)}">
+    <div class="ls-head">
+      <div class="ls-title"><span class="ls-mark" aria-hidden="true">♞</span> Datos de Lichess</div>
+      <span class="ls-fresh" title="Última actualización de los datos precalculados (${escHTML(formatDateTime(DATA_GENERATED_AT))})">${timeAgo(DATA_GENERATED_AT)}</span>
+    </div>
+    ${sourceSelectHTML()}
+    <div id="lsStatsBody">${body}</div>
+  </section>`;
+}
+
+function updateLiveBodyDOM() {
+  const box = document.getElementById('lsLiveBody');
+  if (!box) return;
+  const t = lesson();
+  const fen = state.game.fen();
+  const level = levelById(lsSettings.source);
+  const key = `${level.ratings || 'all'}|${fen}`;
+  box.innerHTML = liveInnerHTML(key, fen, t);
+}
+
+function syncLichessLive() {
+  const box = document.getElementById('lsLiveBody');
+  const level = levelById(lsSettings.source);
+  if (!box || level.id === 'masters' || !lsSettings.token) {
+    if (liveState.key !== null) resetLiveState();
+    if (liveState.timer) {
+      clearTimeout(liveState.timer);
+      liveState.timer = null;
+    }
+    return;
+  }
+  const fen = state.game.fen();
+  const key = `${level.ratings || 'all'}|${fen}`;
+  if (liveState.key === key) return; // ya cargado, cargando o en error
+  if (liveState.timer) clearTimeout(liveState.timer);
+  const seq = ++liveState.seq;
+  liveState.key = key;
+  liveState.status = 'loading';
+  liveState.data = null;
+  liveState.error = null;
+  liveState.errorCode = null;
+  const ratings = level.ratings || '';
+  liveState.timer = setTimeout(async () => {
+    liveState.timer = null;
+    try {
+      const data = await queryLichessExplorer({ fen, ratings, token: lsSettings.token });
+      if (liveState.seq !== seq) return;
+      liveState.status = 'ok';
+      liveState.data = data;
+    } catch (err) {
+      if (liveState.seq !== seq) return;
+      liveState.status = 'error';
+      liveState.error = err?.message || 'Error al consultar el explorador de Lichess.';
+      liveState.errorCode = err?.code || 'http';
+    }
+    updateLiveBodyDOM();
+  }, 420);
+}
+
+function saveTokenFromInput() {
+  const input = document.getElementById('lsTokenInput');
+  const token = input?.value?.trim() || '';
+  if (!token) {
+    toast('Pega primero un token de Lichess');
+    return;
+  }
+  lsSettings.token = token;
+  saveLichessSettings();
+  resetLiveState();
+  renderPanel();
+  toast('Token guardado en este navegador');
+}
+
+function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+function fallbackCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  } catch {
+    /* nada */
+  }
+}
+
+/* ============================================================
+   Radar de celadas
+   ============================================================ */
+const radarState = { tab: lsSettings.liveTab, busy: false, result: null, mode: null, username: null };
+
+function radarEls() {
+  return {
+    dialog: $('#radarDialog'),
+    tabs: $('#radarTabs'),
+    user: $('#radarUser'),
+    count: $('#radarCount'),
+    perf: $('#radarPerf'),
+    run: $('#radarRun'),
+    pgn: $('#pgnText'),
+    pgnRun: $('#pgnRun'),
+    pgnFile: $('#pgnFile'),
+    pgnDrop: $('#pgnDrop'),
+    status: $('#radarStatus'),
+    results: $('#radarResults'),
+  };
+}
+
+function openRadar() {
+  const r = radarEls();
+  if (!r.dialog) return;
+  setRadarTab(radarState.tab || 'user');
+  if (!r.dialog.open) r.dialog.showModal();
+  setTimeout(() => {
+    if (radarState.tab === 'user') r.user?.focus();
+    else r.pgn?.focus();
+  }, 60);
+}
+
+function setRadarTab(tab) {
+  radarState.tab = tab === 'pgn' ? 'pgn' : 'user';
+  lsSettings.liveTab = radarState.tab;
+  saveLichessSettings();
+  const r = radarEls();
+  if (!r.dialog) return;
+  $$('.radar-tab', r.dialog).forEach((b) => {
+    const on = b.dataset.radarTab === radarState.tab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  $$('.radar-pane', r.dialog).forEach((p) => {
+    p.hidden = p.dataset.radarPane !== radarState.tab;
+  });
+}
+
+function setRadarStatus(html, type = '') {
+  const el = radarEls().status;
+  if (!el) return;
+  el.className = `radar-status ${type}`.trim();
+  el.innerHTML = html || '';
+}
+
+function setRadarBusy(busy) {
+  radarState.busy = busy;
+  const r = radarEls();
+  [r.run, r.pgnRun].forEach((b) => {
+    if (b) b.disabled = busy;
+  });
+  [r.user, r.count, r.perf, r.pgn, r.pgnFile].forEach((el) => {
+    if (el) el.disabled = busy;
+  });
+}
+
+async function runRadarUser() {
+  if (radarState.busy) return;
+  const r = radarEls();
+  const username = r.user.value.trim();
+  if (!username) {
+    setRadarStatus('Escribe tu usuario de Lichess para empezar.', 'warn');
+    r.user.focus();
+    return;
+  }
+  setRadarBusy(true);
+  r.results.innerHTML = '';
+  setRadarStatus(`<i class="spinner"></i> Descargando las últimas partidas de <b>${escHTML(username)}</b>…`, 'loading');
+  try {
+    const { games } = await fetchUserGames(username, {
+      max: Number(r.count.value) || 50,
+      perf: r.perf.value,
+    });
+    if (!games.length) {
+      setRadarStatus('No se encontraron partidas rated con esos filtros. Prueba con más partidas o con otro ritmo.', 'warn');
+      return;
+    }
+    const res = analyzeGames(games, { username });
+    renderRadarResults(res, { mode: 'user', username });
+    setRadarStatus(`Análisis listo: <b>${res.totalGames}</b> partidas de <b>${escHTML(username)}</b>.`, 'ok');
+  } catch (err) {
+    setRadarStatus(escHTML(err?.message || 'No se pudieron descargar las partidas.'), 'bad');
+  } finally {
+    setRadarBusy(false);
+  }
+}
+
+async function runRadarPgn() {
+  if (radarState.busy) return;
+  const r = radarEls();
+  const text = r.pgn.value.trim();
+  if (!text) {
+    setRadarStatus('Pega un PGN o elige un archivo .pgn.', 'warn');
+    r.pgn.focus();
+    return;
+  }
+  setRadarBusy(true);
+  r.results.innerHTML = '';
+  setRadarStatus('<i class="spinner"></i> Leyendo y analizando el PGN…', 'loading');
+  try {
+    await sleep(30);
+    const { games, skipped, total } = parsePgnGames(text);
+    if (!games.length) {
+      setRadarStatus(
+        total
+          ? 'No se pudo leer ninguna partida estándar del PGN (revisa que las jugadas sean legales y no sean de variantes).'
+          : 'No se encontraron partidas en el texto.',
+        'bad',
+      );
+      return;
+    }
+    const res = analyzeGames(games, { username: null });
+    renderRadarResults(res, { mode: 'pgn', skipped, total });
+    setRadarStatus(`Análisis listo: <b>${res.totalGames}</b> ${res.totalGames === 1 ? 'partida' : 'partidas'} analizadas.`, 'ok');
+  } catch (err) {
+    setRadarStatus(escHTML(err?.message || 'No se pudo analizar el PGN.'), 'bad');
+  } finally {
+    setRadarBusy(false);
+  }
+}
+
+function radarRefHTML(ref) {
+  const resTxt = ref.result === '1/2-1/2' ? '½–½' : ref.result === '*' ? '—' : ref.result;
+  const date = ref.createdAt ? new Date(ref.createdAt).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' }) : '';
+  const players = `${escHTML(ref.white)}${ref.whiteRating ? ` <small>${ref.whiteRating}</small>` : ''} – ${escHTML(ref.black)}${ref.blackRating ? ` <small>${ref.blackRating}</small>` : ''}`;
+  const inner = `<span class="radar-game-res">${resTxt}</span><span class="radar-game-players">${players}</span>${date ? `<span class="radar-game-date">${date}</span>` : ''}`;
+  return ref.url
+    ? `<a class="radar-game" href="${escHTML(ref.url)}" target="_blank" rel="noopener" title="Ver la partida en Lichess">${inner}<span class="rg-link">↗</span></a>`
+    : `<div class="radar-game">${inner}</div>`;
+}
+
+function radarTrapCardHTML(s, mode) {
+  const t = s.trap;
+  const pill = (n, cls, label) => (n ? `<span class="radar-pill ${cls}">${label} ${n}</span>` : '');
+  const pills =
+    mode === 'user'
+      ? `${pill(s.fallen.length, 'bad', 'Caíste')}${pill(s.tended.length, 'gold', 'La tendiste')}${pill(s.avoided.length, 'good', 'Esquivaste')}${pill(s.opponentAvoided.length, 'muted', 'Tu rival esquivó')}`
+      : `${pill(s.fallen.length, 'bad', 'Cayeron')}${pill(s.avoided.length, 'good', 'Se salvaron')}`;
+  const refs = mode === 'user' ? [...s.fallen, ...s.tended, ...s.avoided].slice(0, 3) : [...s.fallen, ...s.avoided].slice(0, 3);
+  let tip = '';
+  if (mode === 'user') {
+    if (s.fallen.length) {
+      tip = `<p class="radar-tip">Caíste en la celada tras <b>${escHTML(s.fallen[0].played || t.moves[t.criticalPly].san)}</b>. Aprende a detectarla y practica cómo salvarte.</p>`;
+    } else if (s.tended.length) {
+      tip = `<p class="radar-tip">Reconociste la línea y tendiste la celada. Buen ojo.</p>`;
+    } else if (s.avoided.length) {
+      tip = `<p class="radar-tip">Te enfrentaste a la celada y encontraste la defensa.</p>`;
+    } else if (s.opponentAvoided.length) {
+      tip = `<p class="radar-tip">Tu rival esquivó la celada.</p>`;
+    }
+  } else if (s.fallen.length) {
+    const victim = s.fallen[0].victimColor || 'white';
+    tip = `<p class="radar-tip">Las <b>${sideName(victim)}</b> cayeron en la trampa tras <b>${escHTML(t.moves[t.criticalPly].san)}</b>.</p>`;
+  }
+  const practiceMode = s.fallen.length ? 'survive' : 'execute';
+  const practiceLabel = s.fallen.length ? 'Practicar defensa' : 'Practicar ataque';
+  return `<article class="radar-card" data-trap="${s.id}">
+    <div class="radar-card-head">
+      <div><span class="radar-card-kicker">${escHTML(t.eco)} · ${resultLabel(t)}</span><h4>${escHTML(t.name)}</h4></div>
+      <div class="radar-pills">${pills}</div>
+    </div>
+    ${tip}
+    ${refs.length ? `<div class="radar-games">${refs.map(radarRefHTML).join('')}</div>` : ''}
+    <div class="radar-card-actions">
+      <button class="btn sm" data-radar-practice="${s.id}" data-radar-mode="${practiceMode}">${practiceLabel}</button>
+      <button class="btn ghost sm" data-radar-study="${s.id}">Estudiar celada</button>
+    </div>
+  </article>`;
+}
+
+function radarOpeningCardHTML(o, mode) {
+  const total = o.wins + o.draws + o.losses;
+  const wdl = total
+    ? `<div class="radar-wdl" title="${o.wins} victorias, ${o.draws} tablas, ${o.losses} derrotas"><span class="win">${o.wins}V</span><span class="draw">${o.draws}E</span><span class="loss">${o.losses}D</span></div>`
+    : '';
+  return `<article class="radar-card">
+    <div class="radar-card-head">
+      <div><span class="radar-card-kicker">${escHTML(o.eco)} · ${o.count} ${o.count === 1 ? 'partida' : 'partidas'}</span><h4>${escHTML(o.name)}</h4></div>
+      ${wdl}
+    </div>
+    <p class="radar-tip">${o.variations
+      .slice(0, 3)
+      .map((v) => `${escHTML(v.name)} <small>(${v.count})</small>`)
+      .join(' · ')}</p>
+    <div class="radar-card-actions"><button class="btn ghost sm" data-radar-opening="${o.id}">Estudiar apertura</button></div>
+  </article>`;
+}
+
+function radarGameRowHTML(g) {
+  const tags = [];
+  if (g.trap) {
+    const t = getTrap(g.trap.id);
+    const cls = g.trap.type === 'fell' ? 'bad' : g.trap.type === 'avoided' ? 'good' : 'muted';
+    const label = g.trap.type === 'fell' ? 'celada' : g.trap.type === 'avoided' ? 'esquivó' : 'se desvió';
+    tags.push(`<span class="rg-tag ${cls}">${escHTML(t?.name || g.trap.id)} · ${label}</span>`);
+  }
+  if (g.opening) tags.push(`<span class="rg-tag">${escHTML(g.opening.variationName)}</span>`);
+  const res = g.result === '1/2-1/2' ? '½–½' : g.result === '*' ? '—' : g.result;
+  const names = `${escHTML(g.white)}${g.whiteRating ? ` (${g.whiteRating})` : ''} – ${escHTML(g.black)}${g.blackRating ? ` (${g.blackRating})` : ''}`;
+  const inner = `<span class="rg-res ${g.userResult ? `res-${g.userResult}` : ''}">${res}</span><span class="rg-names">${names}</span><span class="rg-tags">${tags.join('')}</span>`;
+  return g.url
+    ? `<a class="radar-game-row" href="${escHTML(g.url)}" target="_blank" rel="noopener">${inner}<span class="rg-link">↗</span></a>`
+    : `<div class="radar-game-row">${inner}</div>`;
+}
+
+function renderRadarResults(res, { mode, username = null, skipped = 0 }) {
+  radarState.result = res;
+  radarState.mode = mode;
+  radarState.username = username;
+  const el = radarEls().results;
+  if (!el) return;
+  if (!res.totalGames) {
+    el.innerHTML = `<div class="radar-empty">No hay partidas para analizar.</div>`;
+    return;
+  }
+  let html = `<div class="radar-summary">
+      <div><strong>${res.totalGames}</strong><span>partidas analizadas</span></div>
+      <div><strong>${res.totals.trapGames}</strong><span>con celada detectada</span></div>
+      <div><strong>${res.openings.length}</strong><span>aperturas reconocidas</span></div>
+    </div>`;
+  if (skipped) html += `<p class="radar-note">Se ignoraron ${skipped} partidas no estándar o con posición inicial personalizada.</p>`;
+
+  const traps = res.traps
+    .slice()
+    .sort((a, b) => b.fallen.length * 10 + b.tended.length * 3 + b.avoided.length - (a.fallen.length * 10 + a.tended.length * 3 + a.avoided.length));
+  if (traps.length) {
+    html += `<h3 class="radar-h">Celadas detectadas</h3><div class="radar-grid">${traps.map((s) => radarTrapCardHTML(s, mode)).join('')}</div>`;
+  } else {
+    html += `<div class="radar-empty">No se detectó ninguna de las ${TRAPS.length} celadas en estas partidas.${mode === 'user' ? ' Prueba con más partidas o con otro ritmo.' : ''}</div>`;
+  }
+
+  if (res.openings.length) {
+    html += `<h3 class="radar-h">Aperturas reconocidas</h3><div class="radar-grid">${res.openings
+      .slice(0, 8)
+      .map((o) => radarOpeningCardHTML(o, mode))
+      .join('')}</div>`;
+  }
+
+  html += `<details class="radar-details"><summary>Ver las ${res.games.length} ${res.games.length === 1 ? 'partida analizada' : 'partidas analizadas'}</summary>
+      <div class="radar-games-list">${res.games.map(radarGameRowHTML).join('')}</div></details>`;
+  el.innerHTML = html;
+}
+
+function handleRadarResultsClick(e) {
+  const practice = e.target.closest('[data-radar-practice]');
+  if (practice) {
+    const id = practice.dataset.radarPractice;
+    const mode = practice.dataset.radarMode === 'execute' ? 'execute' : 'survive';
+    $('#radarDialog')?.close();
+    selectTrap(id);
+    setMode(mode);
+    return;
+  }
+  const study = e.target.closest('[data-radar-study]');
+  if (study) {
+    $('#radarDialog')?.close();
+    selectTrap(study.dataset.radarStudy);
+    return;
+  }
+  const opening = e.target.closest('[data-radar-opening]');
+  if (opening) {
+    $('#radarDialog')?.close();
+    selectOpening(opening.dataset.radarOpening);
+  }
+}
+
+async function handlePgnFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const r = radarEls();
+    setRadarTab('pgn');
+    r.pgn.value = text;
+    await runRadarPgn();
+  } catch {
+    setRadarStatus('No se pudo leer el archivo.', 'bad');
+  }
+}
+
+/* ============================================================
+   Puzzle del día, Lichess TV y retransmisiones
+   ============================================================ */
+const THEME_ES = {
+  mateIn1: 'Mate en 1',
+  mateIn2: 'Mate en 2',
+  mateIn3: 'Mate en 3',
+  mateIn4: 'Mate en 4',
+  mateIn5: 'Mate en 5',
+  mate: 'Mate',
+  fork: 'Horquilla',
+  pin: 'Clavada',
+  skewer: 'Rayos X',
+  discoveredAttack: 'Ataque a la descubierta',
+  doubleCheck: 'Jaque doble',
+  sacrifice: 'Sacrificio',
+  deflection: 'Desviación',
+  decoy: 'Cebo',
+  clearance: 'Despeje',
+  interference: 'Interferencia',
+  quietMove: 'Jugada tranquila',
+  defensiveMove: 'Jugada defensiva',
+  attraction: 'Atracción',
+  promotion: 'Coronación',
+  underPromotion: 'Subpromoción',
+  smotheredMate: 'Mate de la coz',
+  backRankMate: 'Mate del pasillo',
+  operaMate: 'Mate de la ópera',
+  arabianMate: 'Mate árabe',
+  anastasiaMate: 'Mate de Anastasia',
+  bodenMate: 'Mate de Boden',
+  doubleBishopMate: 'Mate de alfiles',
+  hookMate: 'Mate del gancho',
+  xRayAttack: 'Ataque de rayos X',
+  trappedPiece: 'Pieza atrapada',
+  hangingPiece: 'Pieza colgada',
+  advancedPawn: 'Peón avanzado',
+  endgame: 'Final',
+  middlegame: 'Medio juego',
+  opening: 'Apertura',
+  crushing: 'Victoria decisiva',
+  advantage: 'Ventaja',
+  equality: 'Igualdad',
+  enPassant: 'Al paso',
+  castling: 'Enroque',
+  zugzwang: 'Zugzwang',
+  intermezzo: 'Jugada intermedia',
+  capturingDefender: 'Capturar al defensor',
+  kingsideAttack: 'Ataque en el flanco de rey',
+  queensideAttack: 'Ataque en el flanco de dama',
+  exposedKing: 'Rey expuesto',
+  short: 'Solución corta',
+  long: 'Solución larga',
+  oneMove: 'Una jugada',
+  pawnEndgame: 'Final de peones',
+  rookEndgame: 'Final de torres',
+  bishopEndgame: 'Final de alfiles',
+  knightEndgame: 'Final de caballos',
+  queenEndgame: 'Final de damas',
+  queenRookEndgame: 'Final de dama y torre',
+  rookPawnEndgame: 'Final de torre y peón',
+};
+const themeName = (t) => THEME_ES[t] || t;
+
+let dailyPuzzle = null;
+const liveExtras = { at: 0, channels: null, broadcasts: null, loading: false };
+
+function todayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function openLive() {
+  const dlg = $('#liveDialog');
+  if (!dlg) return;
+  if (!dlg.open) dlg.showModal();
+  const frame = $('#tvFrame');
+  if (frame && !frame.getAttribute('src')) frame.src = tvEmbedUrl;
+  ensureDailyPuzzle();
+  loadLiveExtras();
+}
+
+async function ensureDailyPuzzle() {
+  const box = $('#dailyPuzzle');
+  if (!box) return;
+  if (dailyPuzzle && dailyPuzzle.date === todayISO() && !dailyPuzzle.stale) {
+    renderDailyPuzzle(dailyPuzzle);
+    return;
+  }
+  if (!box.dataset.loading) box.innerHTML = `<div class="ls-loading"><i class="spinner"></i> Cargando puzzle del día…</div>`;
+  box.dataset.loading = '1';
+  try {
+    dailyPuzzle = await fetchDailyPuzzle();
+    renderDailyPuzzle(dailyPuzzle);
+  } catch (err) {
+    box.innerHTML = `<div class="ls-error">No se pudo cargar el puzzle del día. <a href="${puzzleUrl}" target="_blank" rel="noopener">Abrirlo en Lichess ↗</a></div>`;
+  } finally {
+    delete box.dataset.loading;
+  }
+}
+
+function renderDailyPuzzle(p) {
+  const box = $('#dailyPuzzle');
+  if (!box) return;
+  const themes = (p.themes || []).slice(0, 5).map((t) => `<span class="theme-tag">${escHTML(themeName(t))}</span>`).join('');
+  box.innerHTML = `<div class="daily-board">${miniBoardHTML(p.fen, { lastMove: p.lastMove })}</div>
+    <div class="daily-info">
+      <div class="daily-meta">
+        ${p.rating ? `<span class="chip-static">Rating ${p.rating}</span>` : ''}
+        ${p.plays ? `<span class="chip-static">${fmtNum(p.plays)} intentos</span>` : ''}
+        ${p.stale ? '<span class="chip-static warn">Guardado sin conexión</span>' : ''}
+      </div>
+      <div class="daily-themes">${themes}</div>
+      <p class="muted small">${p.stale ? 'Sin conexión: mostrando el último puzzle guardado.' : 'Blancas juegan y ganan. Resuélvelo en Lichess para sumar tu intento.'}</p>
+      <div class="daily-actions">
+        <a class="btn sm" href="${puzzleUrl}" target="_blank" rel="noopener">Resolver en Lichess ↗</a>
+        <a class="btn ghost sm" href="${analysisUrl(p.fen)}" target="_blank" rel="noopener">Analizar posición ↗</a>
+      </div>
+    </div>`;
+}
+
+const TV_NAMES = {
+  best: 'Top',
+  bullet: 'Bullet',
+  blitz: 'Blitz',
+  rapid: 'Rapid',
+  classical: 'Clásicas',
+  chess960: 'Chess960',
+  antichess: 'Antichess',
+  atomic: 'Atomic',
+  crazyhouse: 'Crazyhouse',
+  horde: 'Horde',
+  kingOfTheHill: 'King of the Hill',
+  racingKings: 'Racing Kings',
+  threeCheck: 'Three-check',
+  bughouse: 'Bughouse',
+};
+
+async function loadLiveExtras() {
+  if (liveExtras.at && Date.now() - liveExtras.at < 60000 && liveExtras.channels && liveExtras.broadcasts) {
+    renderTvChannels(liveExtras.channels);
+    renderBroadcasts(liveExtras.broadcasts, false);
+    return;
+  }
+  if (liveExtras.loading) return;
+  liveExtras.loading = true;
+  const chEl = $('#tvChannels');
+  const bcEl = $('#broadcasts');
+  if (chEl && !liveExtras.channels) chEl.innerHTML = `<div class="ls-loading"><i class="spinner"></i> Cargando canales…</div>`;
+  if (bcEl) bcEl.innerHTML = `<div class="ls-loading"><i class="spinner"></i> Cargando retransmisiones…</div>`;
+  const [ch, bc] = await Promise.allSettled([fetchTvChannels(), fetchTopBroadcasts()]);
+  liveExtras.channels = ch.status === 'fulfilled' ? ch.value : [];
+  liveExtras.broadcasts = bc.status === 'fulfilled' ? bc.value : [];
+  liveExtras.at = Date.now();
+  liveExtras.loading = false;
+  renderTvChannels(liveExtras.channels);
+  renderBroadcasts(liveExtras.broadcasts, bc.status !== 'fulfilled');
+}
+
+function renderTvChannels(channels) {
+  const el = $('#tvChannels');
+  if (!el) return;
+  if (!channels?.length) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = channels
+    .slice(0, 6)
+    .map(
+      (c) => `<a class="tv-chip" href="https://lichess.org/${encodeURIComponent(c.gameId)}" target="_blank" rel="noopener" title="Ver la partida en Lichess">
+        <span class="tv-channel">${escHTML(TV_NAMES[c.channel] || c.channel)}</span>
+        <span class="tv-user">${c.title ? `<b>${escHTML(c.title)}</b> ` : ''}${escHTML(c.user)}${c.rating ? ` <small>${c.rating}</small>` : ''}</span>
+      </a>`,
+    )
+    .join('');
+}
+
+function renderBroadcasts(list, failed) {
+  const el = $('#broadcasts');
+  if (!el) return;
+  if (failed || !list?.length) {
+    el.innerHTML = `<p class="muted small">No hay retransmisiones disponibles ahora mismo. <a href="https://lichess.org/broadcasts" target="_blank" rel="noopener">Verlas en Lichess ↗</a></p>`;
+    return;
+  }
+  el.innerHTML = list
+    .map(
+      (b) => `<a class="broadcast-row" href="${escHTML(b.url)}" target="_blank" rel="noopener">
+        <span class="broadcast-name">${escHTML(b.name)}</span>
+        ${b.tc ? `<span class="broadcast-tc">${escHTML(b.tc)}</span>` : ''}
+      </a>`,
+    )
+    .join('');
+}
+
+/* ============================================================
+   Compartir progreso (tarjeta PNG con canvas)
+   ============================================================ */
+function shareRoundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function shareUrl() {
+  return /^https?:$/.test(location.protocol) ? `${location.origin}${location.pathname}` : 'amedgit.github.io/chess_academy';
+}
+
+function buildShareText() {
+  const xp = totalXp();
+  const rank = rankFor(xp);
+  const dom = dominatedCount();
+  const od = openingsDone();
+  return `♞ Trampas de Apertura — Soy ${rank.name} con ${xp} XP: ${dom}/${TRAPS.length} celadas dominadas y ${od}/${totalVariations} variantes de apertura. Entrena gratis: ${shareUrl()}`;
+}
+
+function drawShareCard(canvas) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const xp = totalXp();
+  const rank = rankFor(xp);
+  const dom = dominatedCount();
+  const od = openingsDone();
+  const sans = 'Georgia, "Times New Roman", serif';
+  const ui = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+
+  ctx.clearRect(0, 0, W, H);
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#0a0e16');
+  bg.addColorStop(0.55, '#101826');
+  bg.addColorStop(1, '#0a1120');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  let glow = ctx.createRadialGradient(1040, 60, 10, 1040, 60, 560);
+  glow.addColorStop(0, 'rgba(231,185,105,0.24)');
+  glow.addColorStop(1, 'rgba(231,185,105,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+  glow = ctx.createRadialGradient(40, 620, 10, 40, 620, 520);
+  glow.addColorStop(0, 'rgba(90,209,182,0.16)');
+  glow.addColorStop(1, 'rgba(90,209,182,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(231,185,105,0.32)';
+  ctx.lineWidth = 2;
+  shareRoundRect(ctx, 16, 16, W - 32, H - 32, 28);
+  ctx.stroke();
+
+  // Marca
+  ctx.fillStyle = '#e7b969';
+  shareRoundRect(ctx, 72, 56, 84, 84, 20);
+  ctx.fill();
+  ctx.fillStyle = '#1b1408';
+  ctx.font = `bold 58px ${sans}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('♞', 114, 100);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#f4f1ea';
+  ctx.font = `700 27px ${sans}`;
+  ctx.fillText('TRAMPAS DE APERTURA', 176, 92);
+  ctx.fillStyle = '#91a0b8';
+  ctx.font = `500 19px ${ui}`;
+  ctx.fillText('Aperturas y celadas · Entrenador de ajedrez', 176, 122);
+
+  // Rango
+  ctx.fillStyle = '#e7b969';
+  ctx.font = `700 18px ${ui}`;
+  ctx.fillText('MI RANGO ACTUAL', 74, 214);
+  let rankSize = 102;
+  ctx.font = `700 ${rankSize}px ${sans}`;
+  while (ctx.measureText(rank.name).width > 590 && rankSize > 54) {
+    rankSize -= 6;
+    ctx.font = `700 ${rankSize}px ${sans}`;
+  }
+  ctx.fillStyle = '#f4d28e';
+  ctx.fillText(rank.name, 70, 318);
+
+  ctx.fillStyle = '#e9edf5';
+  ctx.font = `600 34px ${ui}`;
+  ctx.fillText(`${xp} XP`, 74, 380);
+
+  // Progreso de celadas
+  ctx.fillStyle = '#91a0b8';
+  ctx.font = `700 16px ${ui}`;
+  ctx.fillText('CELADAS DOMINADAS', 74, 438);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#e9edf5';
+  ctx.font = `600 17px ${ui}`;
+  ctx.fillText(`${dom} / ${TRAPS.length}`, 636, 438);
+  ctx.textAlign = 'left';
+  shareRoundRect(ctx, 74, 452, 562, 16, 8);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fill();
+  const domW = Math.max(0, Math.min(1, dom / TRAPS.length)) * 562;
+  if (domW > 4) {
+    shareRoundRect(ctx, 74, 452, domW, 16, 8);
+    const goldGrad = ctx.createLinearGradient(74, 0, 636, 0);
+    goldGrad.addColorStop(0, '#c9974b');
+    goldGrad.addColorStop(1, '#f4d28e');
+    ctx.fillStyle = goldGrad;
+    ctx.fill();
+  }
+  ctx.fillStyle = '#91a0b8';
+  ctx.font = `500 18px ${ui}`;
+  ctx.fillText(`Variantes de apertura completadas: ${od} / ${totalVariations}`, 74, 506);
+  ctx.fillStyle = '#6d7b91';
+  ctx.font = `500 17px ${ui}`;
+  ctx.fillText('Entrena gratis, sin cuentas y también sin conexión.', 74, 540);
+
+  // Tarjetas de estadísticas
+  const cards = [
+    [`${dom} / ${TRAPS.length}`, 'Celadas dominadas'],
+    [`${od} / ${totalVariations}`, 'Variantes de apertura'],
+    [`${xp}`, 'Experiencia total'],
+  ];
+  cards.forEach(([value, label], i) => {
+    const x = 716;
+    const y = 190 + i * 126;
+    const w = 412;
+    const h = 108;
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    shareRoundRect(ctx, x, y, w, h, 20);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#f4d28e';
+    ctx.font = `700 46px ${sans}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(value, x + w - 28, y + 62);
+    ctx.fillStyle = '#91a0b8';
+    ctx.font = `600 18px ${ui}`;
+    ctx.fillText(label, x + w - 28, y + 90);
+    ctx.textAlign = 'left';
+  });
+
+  // Pie
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(72, 566);
+  ctx.lineTo(1128, 566);
+  ctx.stroke();
+  ctx.fillStyle = '#91a0b8';
+  ctx.font = `600 18px ${ui}`;
+  ctx.fillText(shareUrl(), 72, 596);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#6d7b91';
+  ctx.font = `500 17px ${ui}`;
+  ctx.fillText('Datos de Lichess · Hecho con ♞', 1128, 596);
+  ctx.textAlign = 'left';
+}
+
+async function shareBlob() {
+  const canvas = $('#shareCanvas');
+  if (!canvas) return null;
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((b) => resolve(b), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function openShare() {
+  const help = $('#helpDialog');
+  if (help?.open) help.close();
+  const dlg = $('#shareDialog');
+  if (!dlg) return;
+  if (!dlg.open) dlg.showModal();
+  drawShareCard($('#shareCanvas'));
+  const copyImg = $('#shareCopyImg');
+  const nativeBtn = $('#shareNative');
+  if (copyImg) copyImg.hidden = !(navigator.clipboard && window.ClipboardItem);
+  if (nativeBtn) {
+    nativeBtn.hidden = true;
+    nativeBtn._file = null;
+  }
+  shareBlob().then((blob) => {
+    if (!blob || !navigator.canShare || !navigator.share) return;
+    try {
+      const file = new File([blob], 'trampas-de-apertura.png', { type: 'image/png' });
+      if (navigator.canShare({ files: [file] })) {
+        nativeBtn.hidden = false;
+        nativeBtn._file = file;
+      }
+    } catch {
+      /* sin compartir nativo */
+    }
+  });
+}
+
+async function downloadShare() {
+  const blob = await shareBlob();
+  if (!blob) {
+    toast('No se pudo generar la imagen');
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'trampas-de-apertura.png';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  toast('Tarjeta descargada');
+}
+
+async function copyShareImage() {
+  const blob = await shareBlob();
+  if (!blob || !navigator.clipboard || !window.ClipboardItem) {
+    toast('Tu navegador no permite copiar imágenes');
+    return;
+  }
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    toast('Imagen copiada al portapapeles');
+  } catch {
+    toast('No se pudo copiar la imagen; prueba a descargarla');
+  }
+}
+
+async function nativeShare() {
+  const btn = $('#shareNative');
+  let file = btn?._file || null;
+  if (!file) {
+    const blob = await shareBlob();
+    if (!blob) return;
+    file = new File([blob], 'trampas-de-apertura.png', { type: 'image/png' });
+  }
+  try {
+    await navigator.share({ files: [file], title: 'Trampas de Apertura', text: buildShareText() });
+  } catch (err) {
+    if (err?.name !== 'AbortError') toast('No se pudo compartir');
+  }
+}
+
+/* ============================================================
+   Jugar la posición contra Stockfish (WASM local)
+   ============================================================ */
+const ENGINE_LEVELS = {
+  easy: { skill: 1, depth: 4, label: 'Fácil' },
+  medium: { skill: 8, depth: 9, label: 'Medio' },
+  hard: { skill: 15, depth: 13, label: 'Difícil' },
+  expert: { skill: 20, depth: 16, label: 'Experto' },
+};
+let engineBoard = null;
+let sf = null;
+const engineState = {
+  open: false,
+  startFen: null,
+  userSide: 'white',
+  level: 'medium',
+  game: null,
+  history: [],
+  sanHistory: [],
+  busy: false,
+  finished: false,
+  engineReady: false,
+  token: 0,
+  lastMove: null,
+};
+
+function engineColor() {
+  return engineState.userSide === 'white' ? 'w' : 'b';
+}
+
+function engineEls() {
+  return {
+    dialog: $('#engineDialog'),
+    status: $('#engineStatus'),
+    statusText: $('#engineStatusText'),
+    eval: $('#engineEval'),
+    evalText: $('#engineEvalText'),
+    evalFill: $('#engineEvalFill'),
+    side: $('#engineSide'),
+    level: $('#engineLevel'),
+    moves: $('#engineMoves'),
+  };
+}
+
+function setEngineStatus(type, text) {
+  const e = engineEls();
+  if (!e.status) return;
+  e.status.className = `engine-status ${type || ''}`.trim();
+  e.statusText.textContent = text;
+}
+
+function openEngine() {
+  const e = engineEls();
+  if (!e.dialog || !e.status) return;
+  if (!engineBoard) engineBoard = new Board($('#engineBoard'), { onMove: onEngineBoardMove });
+  engineState.startFen = state.game.fen();
+  engineState.userSide = colorOf(state.game);
+  engineState.level = e.level?.value || 'medium';
+  engineState.open = true;
+  if (e.level) e.level.value = engineState.level;
+  if (!e.dialog.open) e.dialog.showModal();
+  startEngineGame();
+  ensureEngine();
+}
+
+async function ensureEngine() {
+  if (!sf) sf = new Stockfish('js/engine/stockfish.js');
+  try {
+    await sf.init();
+    if (!engineState.open) return;
+    engineState.engineReady = true;
+    maybeEngineMove();
+  } catch (err) {
+    if (!engineState.open) return;
+    engineState.engineReady = false;
+    setEngineStatus('error', err?.message || 'No se pudo cargar Stockfish. Abre la web por HTTP/HTTPS.');
+  }
+}
+
+function engineEndText() {
+  const g = engineState.game;
+  if (!g) return '';
+  if (g.isCheckmate()) {
+    const loser = g.turn() === 'w' ? 'white' : 'black';
+    return loser === engineState.userSide ? 'Jaque mate. Gana Stockfish.' : '¡Jaque mate! Ganas tú.';
+  }
+  if (g.isStalemate()) return 'Tablas por ahogado.';
+  if (g.isThreefoldRepetition()) return 'Tablas por triple repetición.';
+  if (g.isInsufficientMaterial()) return 'Tablas por material insuficiente.';
+  if (g.isDraw()) return 'Tablas.';
+  return 'Fin de la partida.';
+}
+
+function startEngineGame() {
+  const e = engineEls();
+  engineState.token++;
+  sf?.stop();
+  engineState.game = new Chess(engineState.startFen);
+  engineState.history = [{ fen: engineState.game.fen(), lastMove: null }];
+  engineState.sanHistory = [];
+  engineState.lastMove = null;
+  engineState.busy = false;
+  engineState.finished = false;
+  if (e.moves) e.moves.innerHTML = '';
+  if (e.eval) e.eval.hidden = true;
+  if (e.side) {
+    $$('[data-engine-side]', e.side).forEach((b) => b.classList.toggle('active', b.dataset.engineSide === engineState.userSide));
+  }
+  engineBoard.setOrientation(engineState.userSide);
+  if (engineState.game.isGameOver()) {
+    engineState.finished = true;
+    renderEngineBoard(false);
+    setEngineStatus('warn', 'La posición ya está terminada. Retrocede en la lección para jugar desde otra.');
+    return;
+  }
+  renderEngineBoard(true);
+  if (engineState.game.turn() !== engineColor()) {
+    if (engineState.engineReady) engineThink();
+    else setEngineStatus('think', 'Cargando Stockfish…');
+  } else {
+    setEngineStatus('', 'Tu turno');
+  }
+}
+
+function renderEngineBoard(allowInteractive = true) {
+  const g = engineState.game;
+  if (!g || !engineBoard) return;
+  const checkSq = g.isCheck() ? kingSquare(g, g.turn()) : null;
+  engineBoard.setPosition(g.fen(), { lastMove: engineState.lastMove, checkSq });
+  engineBoard.setLegalMoves(g.moves({ verbose: true }));
+  const can = allowInteractive && !engineState.busy && !engineState.finished && g.turn() === engineColor();
+  engineBoard.setInteractive(can, can ? g.turn() : null);
+  const side = engineEls().side;
+  if (side) $$('[data-engine-side]', side).forEach((b) => b.classList.toggle('active', b.dataset.engineSide === engineState.userSide));
+}
+
+function renderEngineMoves() {
+  const box = engineEls().moves;
+  if (!box) return;
+  const parts = [];
+  for (let i = 0; i < engineState.sanHistory.length; i += 2) {
+    const opp = engineState.sanHistory[i + 1];
+    parts.push(`<span class="em-pair"><b>${i / 2 + 1}.</b> ${escHTML(engineState.sanHistory[i])}${opp ? ` ${escHTML(opp)}` : ''}</span>`);
+  }
+  box.innerHTML = parts.join('') || '<span class="muted small">Sin jugadas todavía.</span>';
+  box.scrollTop = box.scrollHeight;
+}
+
+function updateEngineEval(score) {
+  const e = engineEls();
+  if (!e.eval || !e.evalText || !e.evalFill) return;
+  const info = evalInfo(score);
+  if (!info) return;
+  e.eval.hidden = false;
+  e.evalText.textContent = info.text;
+  e.evalText.className = `engine-eval-score ${info.side}`;
+  e.evalFill.style.width = `${info.whitePct}%`;
+}
+
+function maybeEngineMove() {
+  if (!engineState.open || !engineState.engineReady || !engineState.game) return;
+  if (engineState.finished || engineState.busy) return;
+  if (engineState.game.turn() !== engineColor()) engineThink();
+}
+
+async function engineThink() {
+  const g = engineState.game;
+  if (!g || engineState.finished || !engineState.engineReady || !sf) return;
+  engineState.busy = true;
+  const token = ++engineState.token;
+  const sideTurn = g.turn();
+  const level = ENGINE_LEVELS[engineState.level] || ENGINE_LEVELS.medium;
+  renderEngineBoard(false);
+  setEngineStatus('think', 'Stockfish pensando…');
+  let best = null;
+  try {
+    best = await sf.go({
+      fen: g.fen(),
+      skill: level.skill,
+      depth: level.depth,
+      onInfo: (info) => {
+        if (token !== engineState.token || !engineState.open) return;
+        let cp = typeof info.cp === 'number' ? info.cp : null;
+        let mate = typeof info.mate === 'number' ? info.mate : null;
+        if (sideTurn === 'b') {
+          if (cp !== null) cp = -cp;
+          if (mate !== null) mate = -mate;
+        }
+        updateEngineEval(mate !== null ? { mate } : { cp });
+      },
+    });
+  } catch {
+    best = null;
+  }
+  if (token !== engineState.token || !engineState.open) return;
+  engineState.busy = false;
+  if (!best) {
+    if (engineState.engineReady) {
+      engineState.finished = true;
+      renderEngineBoard(false);
+      setEngineStatus('warn', 'Stockfish no encontró jugada.');
+    }
+    return;
+  }
+  let mv = null;
+  try {
+    mv = g.move({ from: best.from, to: best.to, promotion: best.promotion || 'q' });
+  } catch {
+    mv = null;
+  }
+  if (!mv) {
+    engineState.finished = true;
+    renderEngineBoard(false);
+    setEngineStatus('bad', 'Stockfish devolvió una jugada no válida.');
+    return;
+  }
+  engineState.lastMove = { from: mv.from, to: mv.to };
+  engineState.sanHistory.push(mv.san);
+  engineState.history.push({ fen: g.fen(), lastMove: engineState.lastMove });
+  soundFor(mv);
+  renderEngineMoves();
+  if (g.isGameOver()) {
+    engineState.finished = true;
+    renderEngineBoard(false);
+    const mate = g.isCheckmate();
+    const userWins = mate && g.turn() !== engineColor();
+    setEngineStatus(mate ? (userWins ? 'ok' : 'bad') : '', engineEndText());
+    return;
+  }
+  renderEngineBoard(true);
+  setEngineStatus('', 'Tu turno');
+}
+
+function onEngineBoardMove(from, to, promotion) {
+  const g = engineState.game;
+  if (!g || engineState.busy || engineState.finished) return;
+  if (g.turn() !== engineColor()) return;
+  const legal = g.moves({ verbose: true }).find((m) => m.from === from && m.to === to && (!m.promotion || m.promotion === promotion));
+  if (!legal) return;
+  let mv = null;
+  try {
+    mv = legal.promotion ? g.move({ from, to, promotion: legal.promotion }) : g.move({ from, to });
+  } catch {
+    mv = null;
+  }
+  if (!mv) return;
+  engineState.lastMove = { from: mv.from, to: mv.to };
+  engineState.sanHistory.push(mv.san);
+  engineState.history.push({ fen: g.fen(), lastMove: engineState.lastMove });
+  soundFor(mv);
+  renderEngineMoves();
+  if (g.isGameOver()) {
+    engineState.finished = true;
+    renderEngineBoard(false);
+    const mate = g.isCheckmate();
+    const userWins = mate && g.turn() !== engineColor();
+    setEngineStatus(mate ? (userWins ? 'ok' : 'bad') : '', engineEndText());
+    return;
+  }
+  if (!engineState.engineReady) {
+    setEngineStatus('think', 'Cargando Stockfish…');
+    renderEngineBoard(false);
+    ensureEngine().then(maybeEngineMove);
+    return;
+  }
+  renderEngineBoard(false);
+  engineThink();
+}
+
+function engineUndo() {
+  const g = engineState.game;
+  if (!g || engineState.history.length <= 1) return;
+  engineState.token++;
+  sf?.stop();
+  engineState.busy = false;
+  engineState.finished = false;
+  const user = engineColor();
+  do {
+    engineState.history.pop();
+    engineState.sanHistory.pop();
+  } while (engineState.history.length > 1 && new Chess(engineState.history[engineState.history.length - 1].fen).turn() !== user);
+  const top = engineState.history[engineState.history.length - 1];
+  engineState.game = new Chess(top.fen);
+  engineState.lastMove = top.lastMove || null;
+  const e = engineEls();
+  if (e.eval) e.eval.hidden = true;
+  renderEngineMoves();
+  renderEngineBoard(true);
+  if (engineState.game.turn() !== engineColor()) {
+    // Si juegas con negras, al deshacer hasta el inicio le toca abrir a Stockfish.
+    if (engineState.engineReady) engineThink();
+    else {
+      setEngineStatus('think', 'Cargando Stockfish…');
+      renderEngineBoard(false);
+      ensureEngine().then(maybeEngineMove);
+    }
+  } else {
+    setEngineStatus('', 'Tu turno');
+  }
+}
+
+function engineSetSide(side) {
+  if (!['white', 'black'].includes(side) || engineState.userSide === side) return;
+  engineState.userSide = side;
+  startEngineGame();
+  maybeEngineMove();
+}
+
+function closeEngine() {
+  engineState.open = false;
+  engineState.token++;
+  engineState.busy = false;
+  engineState.finished = false;
+  engineState.engineReady = false;
+  sf?.quit();
+  sf = null;
+}
+
+/* ============================================================
+   Eventos de las funciones Lichess
+   ============================================================ */
+let extraEventsBound = false;
+function bindExtraEvents() {
+  if (extraEventsBound) return;
+  extraEventsBound = true;
+
+  /* --- panel de datos de Lichess --- */
+  els.panelContent.addEventListener('change', (e) => {
+    if (e.target?.id === 'lsSource') {
+      lsSettings.source = e.target.value;
+      saveLichessSettings();
+      resetLiveState();
+      renderPanel();
+    }
+  });
+  els.panelContent.addEventListener('keydown', (e) => {
+    if (e.target?.id === 'lsTokenInput' && e.key === 'Enter') {
+      e.preventDefault();
+      saveTokenFromInput();
+    }
+  });
+  els.panelContent.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ls]');
+    if (!btn) return;
+    const act = btn.dataset.ls;
+    if (act === 'saveToken') saveTokenFromInput();
+    else if (act === 'forgetToken') {
+      lsSettings.token = '';
+      saveLichessSettings();
+      resetLiveState();
+      renderPanel();
+      toast('Token olvidado');
+    } else if (act === 'retry') {
+      resetLiveState();
+      renderPanel();
+    }
+  });
+
+  /* --- radar --- */
+  const r = radarEls();
+  if (r.dialog) {
+    r.tabs.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-radar-tab]');
+      if (b) setRadarTab(b.dataset.radarTab);
+    });
+    r.run.addEventListener('click', runRadarUser);
+    r.pgnRun.addEventListener('click', runRadarPgn);
+    r.user.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runRadarUser();
+      }
+    });
+    r.results.addEventListener('click', handleRadarResultsClick);
+    r.pgnFile.addEventListener('change', () => {
+      const file = r.pgnFile.files?.[0];
+      if (file) handlePgnFile(file);
+      r.pgnFile.value = '';
+    });
+    const dropTargets = [r.pgnDrop, r.pgn];
+    dropTargets.forEach((el) => {
+      if (!el) return;
+      el.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        r.pgnDrop?.classList.add('drag');
+      });
+      el.addEventListener('dragleave', () => r.pgnDrop?.classList.remove('drag'));
+      el.addEventListener('drop', (e) => {
+        e.preventDefault();
+        r.pgnDrop?.classList.remove('drag');
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handlePgnFile(file);
+      });
+    });
+  }
+
+  /* --- live --- */
+  const tvDlg = $('#liveDialog');
+  if (tvDlg) {
+    tvDlg.addEventListener('close', () => {
+      const frame = $('#tvFrame');
+      /* se deja cargado para la próxima apertura; no reproduce audio si no está visible */
+    });
+  }
+
+  /* --- compartir --- */
+  const shareDlg = $('#shareDialog');
+  if (shareDlg) {
+    $('#shareDownload')?.addEventListener('click', downloadShare);
+    $('#shareCopyImg')?.addEventListener('click', copyShareImage);
+    $('#shareNative')?.addEventListener('click', nativeShare);
+    $('#shareTextBtn')?.addEventListener('click', () => {
+      copyText(buildShareText());
+      toast('Texto copiado');
+    });
+  }
+
+  /* --- motor --- */
+  const e = engineEls();
+  if (e.dialog) {
+    e.dialog.addEventListener('close', closeEngine);
+    $('#engineReset')?.addEventListener('click', () => {
+      startEngineGame();
+      maybeEngineMove();
+    });
+    $('#engineUndo')?.addEventListener('click', engineUndo);
+    $('#engineFlip')?.addEventListener('click', () => engineBoard?.flip());
+    if (e.level) {
+      e.level.addEventListener('change', () => {
+        engineState.level = e.level.value;
+      });
+    }
+    if (e.side) {
+      e.side.addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-engine-side]');
+        if (b) engineSetSide(b.dataset.engineSide);
+      });
+    }
+  }
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (!/^https?:$/.test(location.protocol)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {
+      /* SW no disponible: la app sigue funcionando */
+    });
+  });
+}
+
+/* ============================================================
    UI auxiliar
    ============================================================ */
 function openSidebar() {
-  if (!isMobile()) return;
+  if (!isMobile()) {
+    document.body.classList.remove('sidebar-collapsed');
+    els.menuBtn.setAttribute('aria-expanded', 'true');
+    saveViewSettings();
+    return;
+  }
   els.sidebar.classList.add('open');
   els.scrim.hidden = false;
   els.menuBtn.setAttribute('aria-expanded', 'true');
@@ -2271,8 +3991,31 @@ function openSidebar() {
 function closeSidebar() {
   els.sidebar.classList.remove('open');
   els.scrim.hidden = true;
-  els.menuBtn.setAttribute('aria-expanded', 'false');
   document.body.style.overflow = '';
+  els.menuBtn.setAttribute(
+    'aria-expanded',
+    String(isMobile() ? false : !document.body.classList.contains('sidebar-collapsed')),
+  );
+}
+
+function collapseSidebar() {
+  if (isMobile()) {
+    closeSidebar();
+    return;
+  }
+  document.body.classList.add('sidebar-collapsed');
+  els.menuBtn.setAttribute('aria-expanded', 'false');
+  saveViewSettings();
+}
+
+function toggleSidebar() {
+  if (isMobile()) {
+    if (els.sidebar.classList.contains('open')) closeSidebar();
+    else openSidebar();
+    return;
+  }
+  if (document.body.classList.contains('sidebar-collapsed')) openSidebar();
+  else collapseSidebar();
 }
 
 function toggleSound() {
