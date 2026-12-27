@@ -2591,3 +2591,127 @@ kbd { font-size: 0.76rem; padding: 2px 7px; }
   .dialog-body { padding: 16px 18px 6px; }
   .dialog-foot { padding: 14px 18px 18px; }
 }
+
+/* ============================================================
+   v5 — Todo más grande
+   Escala tipográfica global (rem) y columnas/interfaz ampliadas:
+   la web se ve como si estuviera al 115-130 % sin perder el tablero.
+   ============================================================ */
+html { font-size: 18px; }
+@media (min-width: 1700px) { html { font-size: 19px; } }
+@media (min-width: 2200px) { html { font-size: 21px; } }
+@media (min-width: 3000px) { html { font-size: 23px; } }
+@media (max-width: 1499px) { html { font-size: 17.5px; } }
+@media (max-width: 860px) { html { font-size: 17px; } }
+@media (max-width: 420px) { html { font-size: 16.5px; } }
+
+body { font-size: 1rem; }
+
+/* ---------- cabecera más grande ---------- */
+.topbar { padding: 14px clamp(16px, 1.8vw, 34px); }
+.brand { gap: 14px; }
+.brand-mark { width: 48px; height: 48px; border-radius: 12px; }
+.brand-mark img { width: 33px; height: 33px; }
+.brand-text strong { font-size: 1.32rem; }
+.xp-widget { width: 220px; padding: 7px 13px 9px; }
+.icon-btn { width: 44px; height: 44px; border-radius: 12px; }
+.top-actions { gap: 10px; }
+
+/* ---------- layout: columnas y tablero a escala ---------- */
+.layout {
+  --side-w: clamp(380px, 20vw, 486px);
+  max-width: 3600px;
+  padding: 20px clamp(18px, 1.6vw, 40px) 54px;
+  grid-template-columns: var(--side-w) minmax(0, 1fr) clamp(526px, 28vw, 730px);
+  gap: clamp(18px, 1.3vw, 32px);
+}
+
+/* ---------- tablero con más presencia ---------- */
+.board { border-width: 12px; border-radius: 16px; box-shadow: 14px 15px 0 rgba(27, 24, 19, 0.9), 0 40px 70px -36px rgba(50, 38, 18, 0.55); }
+.board-wrap { gap: 13px; }
+.eval-rail { flex-basis: 16px; width: 16px; }
+.board-shell { max-width: min(100%, calc(100dvh - 308px)); }
+.board-controls { padding-top: 18px; gap: 11px; }
+.ctrl-btn { height: 42px; min-width: 42px; padding: 0 14px; }
+.board-controls > .ctrl-btn { height: 44px; padding: 0 20px; }
+.stage-tools { padding: 5px; gap: 4px; }
+.ls-mv { grid-template-columns: 108px 54px minmax(0, 1fr); gap: 10px; }
+.ls-source { flex-wrap: wrap; row-gap: 6px; }
+.ls-source select { flex: 1 1 100%; width: 100%; }
+.hint-line { font-size: 0.95rem; padding: 12px 16px; }
+
+/* ---------- diálogos más anchos para el texto grande ---------- */
+.dialog { width: min(660px, calc(100vw - 28px)); }
+.radar-dialog { width: min(940px, calc(100vw - 24px)); }
+.live-dialog { width: min(900px, calc(100vw - 24px)); }
+.share-dialog { width: min(980px, calc(100vw - 24px)); }
+.engine-dialog { width: min(1020px, calc(100vw - 24px)); }
+.dialog-head { padding: 24px 28px 0; }
+.dialog-body { padding: 20px 28px 8px; }
+.dialog-foot { padding: 18px 28px 24px; }
+.dialog-close { width: 42px; height: 42px; }
+
+/* ---------- responsive v5 ---------- */
+@media (max-width: 1699px) {
+  .layout { --side-w: 334px; grid-template-columns: var(--side-w) minmax(0, 1fr) 420px; gap: 16px; padding: 16px 16px 46px; }
+  .brand-text small { display: none; }
+}
+@media (max-width: 1499px) {
+  .layout { --side-w: 318px; grid-template-columns: var(--side-w) minmax(0, 1fr) 366px; gap: 10px; padding: 12px 12px 44px; }
+  .ls-mv { grid-template-columns: 102px 50px minmax(0, 1fr); }
+}
+@media (max-width: 1200px) {
+  .layout { --side-w: 304px; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-areas: "side stage" "side panel"; gap: 14px; padding: 12px 14px 44px; }
+  .board-shell { max-width: min(100%, calc(100dvh - 268px)); }
+}
+@media (max-width: 980px) {
+  .layout { --side-w: 286px; grid-template-columns: var(--side-w) minmax(0, 1fr); gap: 12px; padding: 12px 12px 44px; }
+}
+@media (min-width: 861px) and (max-height: 1099px) {
+  .stage-head { padding-bottom: 7px; }
+  .stage-title h1 { margin: 6px 0 0; }
+  .status-bar { min-height: 26px; padding-bottom: 6px; }
+  .board-shell { max-width: min(100%, calc(100dvh - 280px)); }
+}
+@media (min-width: 861px) and (max-width: 1300px) and (max-height: 1099px) {
+  .board-shell { max-width: min(100%, calc(100dvh - 292px)); }
+}
+@media (min-width: 1301px) and (max-width: 1400px) and (max-height: 1099px) {
+  .board-shell { max-width: min(100%, calc(100dvh - 270px)); }
+}
+@media (min-width: 1700px) and (max-height: 1099px) {
+  .board-shell { max-width: min(100%, calc(100dvh - 296px)); }
+}
+@media (max-width: 860px) {
+  .topbar { padding: 10px 14px; gap: 8px; }
+  .brand-mark { width: 40px; height: 40px; }
+  .brand-mark img { width: 27px; height: 27px; }
+  .xp-widget { width: 140px; padding: 5px 9px 7px; }
+  .layout { display: block; padding: 12px 12px 44px; }
+  .board-controls { padding-top: 14px; gap: 9px; }
+  .board-controls > .ctrl-btn { height: 42px; padding: 0 17px; }
+  .ctrl-btn { height: 40px; min-width: 40px; padding: 0 11px; }
+  .board { border-width: 7px; border-radius: 12px; box-shadow: 7px 8px 0 rgba(27, 24, 19, 0.9), 0 26px 46px -28px rgba(50, 38, 18, 0.45); }
+  .board-wrap { gap: 0; }
+  .eval-rail { display: none; }
+  .board-shell { max-width: min(100%, calc(100dvh - 222px)); margin: 0 auto; }
+  .ls-mv { grid-template-columns: 98px 46px minmax(0, 1fr); gap: 8px; }
+  .dialog, .radar-dialog, .live-dialog, .share-dialog, .engine-dialog { width: calc(100vw - 24px); max-width: 100%; }
+  .dialog-head { padding: 20px 18px 0; }
+  .dialog-body { padding: 16px 18px 6px; }
+  .dialog-foot { padding: 14px 18px 18px; }
+  .dialog-close { width: 38px; height: 38px; }
+}
+@media (max-width: 420px) {
+  .topbar { padding: 8px 10px; }
+  .brand-mark { width: 38px; height: 38px; }
+  .brand-mark img { width: 26px; height: 26px; }
+  .xp-widget { width: 104px; padding: 4px 8px 6px; }
+  .board { border-width: 5px; border-radius: 10px; box-shadow: 5px 6px 0 rgba(27, 24, 19, 0.9); }
+  .board-shell { max-width: min(100%, calc(100dvh - 216px)); }
+  .ls-mv { grid-template-columns: 92px 42px minmax(0, 1fr); }
+  .board-controls > .ctrl-btn { height: 40px; padding: 0 14px; }
+  .ctrl-btn { height: 38px; min-width: 38px; padding: 0 10px; }
+  .engine-dialog, .radar-dialog, .live-dialog, .share-dialog { width: calc(100vw - 20px); }
+  .mode-tabs { padding: 10px; }
+}
