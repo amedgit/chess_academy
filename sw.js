@@ -5,7 +5,7 @@
    - Navegación: red primero, con fallback a index.html.
    - API de Lichess (GET): red primero, con fallback a caché.
    ============================================================ */
-const VERSION = 'trampas-v4';
+const VERSION = 'trampas-v5';
 const API_CACHE = 'trampas-api-v1';
 
 const ASSETS = [

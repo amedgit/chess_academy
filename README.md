@@ -7,7 +7,8 @@ Dos laboratorios en uno: **celadas** para aprender a no caer y **lecciones de ap
 - **11 trampas** clásicas · **165 jugadas** verificadas.
 - **12 aperturas** · **48 variantes** · **892 jugadas** de teoría.
 - 6 modos: 3 de celadas + 3 de aperturas.
-- **Tablero grande y protagonista**: ocupa todo el alto disponible, con marco degradado, barra vertical de evaluación, nota de Stockfish junto a la dificultad, 4 temas (Verde clásico, Madera, Azul noche, Piedra) y biblioteca plegable en escritorio. Arrastrar y soltar, jugadas legales, promoción (incluida la subpromoción a caballo), flechas y resaltados.
+- **Estética editorial de revista** (papel cálido, tinta, bosque y tomate): tipografía serif en titulares, sombras de imprenta y el tablero como portada.
+- **Tablero grande y protagonista**: ocupa todo el alto disponible, con marco de tinta, barra vertical de evaluación, nota de Stockfish junto a la dificultad, 4 temas (Verde clásico, Madera, Azul noche, Piedra) y biblioteca plegable en escritorio. Arrastrar y soltar, jugadas legales, promoción (incluida la subpromoción a caballo), flechas y resaltados.
 - Progreso, sellos, XP y rangos guardados en `localStorage`.
 - **Datos de Lichess en cada posición**: explorador de maestros, evaluación de Stockfish en la nube, partidas reales y frecuencia de la línea. Termómetro de la trampa en el momento crítico.
 - **Explorador de Lichess por nivel** (opcional): pega un token personal y consulta estadísticas de todos los niveles o por franjas de rating.

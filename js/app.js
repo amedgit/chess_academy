@@ -3303,95 +3303,126 @@ function drawShareCard(canvas) {
   const od = openingsDone();
   const sans = 'Georgia, "Times New Roman", serif';
   const ui = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+  const ink = '#1b1813';
+  const paper = '#f4efe4';
+  const paper2 = '#fbf8f1';
+  const muted = '#5f5748';
+  const tomato = '#d2472b';
+  const forest = '#17453a';
 
   ctx.clearRect(0, 0, W, H);
-  const bg = ctx.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#0a0e16');
-  bg.addColorStop(0.55, '#101826');
-  bg.addColorStop(1, '#0a1120');
-  ctx.fillStyle = bg;
+  ctx.fillStyle = paper;
   ctx.fillRect(0, 0, W, H);
 
-  let glow = ctx.createRadialGradient(1040, 60, 10, 1040, 60, 560);
-  glow.addColorStop(0, 'rgba(231,185,105,0.24)');
-  glow.addColorStop(1, 'rgba(231,185,105,0)');
+  // Papel cuadriculado + luces cálidas
+  ctx.strokeStyle = 'rgba(27,24,19,0.045)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 46) {
+    ctx.beginPath();
+    ctx.moveTo(x + 0.5, 0);
+    ctx.lineTo(x + 0.5, H);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= H; y += 46) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(W, y + 0.5);
+    ctx.stroke();
+  }
+  let glow = ctx.createRadialGradient(1040, 40, 10, 1040, 40, 560);
+  glow.addColorStop(0, 'rgba(239,177,74,0.4)');
+  glow.addColorStop(1, 'rgba(239,177,74,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, W, H);
-  glow = ctx.createRadialGradient(40, 620, 10, 40, 620, 520);
-  glow.addColorStop(0, 'rgba(90,209,182,0.16)');
-  glow.addColorStop(1, 'rgba(90,209,182,0)');
+  glow = ctx.createRadialGradient(40, 630, 10, 40, 630, 520);
+  glow.addColorStop(0, 'rgba(23,69,58,0.18)');
+  glow.addColorStop(1, 'rgba(23,69,58,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = 'rgba(231,185,105,0.32)';
-  ctx.lineWidth = 2;
-  shareRoundRect(ctx, 16, 16, W - 32, H - 32, 28);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.5;
+  shareRoundRect(ctx, 16, 16, W - 32, H - 32, 26);
   ctx.stroke();
 
-  // Marca
-  ctx.fillStyle = '#e7b969';
-  shareRoundRect(ctx, 72, 56, 84, 84, 20);
+  // Marca: sello de tinta con sombra tomate
+  ctx.fillStyle = tomato;
+  shareRoundRect(ctx, 79, 63, 84, 84, 18);
   ctx.fill();
-  ctx.fillStyle = '#1b1408';
+  ctx.fillStyle = ink;
+  shareRoundRect(ctx, 72, 56, 84, 84, 18);
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = paper2;
   ctx.font = `bold 58px ${sans}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('♞', 114, 100);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#f4f1ea';
+  ctx.fillStyle = ink;
   ctx.font = `700 27px ${sans}`;
-  ctx.fillText('TRAMPAS DE APERTURA', 176, 92);
-  ctx.fillStyle = '#91a0b8';
-  ctx.font = `500 19px ${ui}`;
-  ctx.fillText('Aperturas y celadas · Entrenador de ajedrez', 176, 122);
+  ctx.fillText('TRAMPAS DE APERTURA', 180, 92);
+  ctx.fillStyle = muted;
+  ctx.font = `600 19px ${ui}`;
+  ctx.fillText('Aperturas y celadas · Entrenador de ajedrez', 180, 122);
 
   // Rango
-  ctx.fillStyle = '#e7b969';
-  ctx.font = `700 18px ${ui}`;
+  ctx.fillStyle = tomato;
+  ctx.font = `800 18px ${ui}`;
   ctx.fillText('MI RANGO ACTUAL', 74, 214);
-  let rankSize = 102;
+  let rankSize = 104;
   ctx.font = `700 ${rankSize}px ${sans}`;
   while (ctx.measureText(rank.name).width > 590 && rankSize > 54) {
     rankSize -= 6;
     ctx.font = `700 ${rankSize}px ${sans}`;
   }
-  ctx.fillStyle = '#f4d28e';
+  ctx.fillStyle = ink;
   ctx.fillText(rank.name, 70, 318);
 
-  ctx.fillStyle = '#e9edf5';
-  ctx.font = `600 34px ${ui}`;
-  ctx.fillText(`${xp} XP`, 74, 380);
+  // Etiqueta de XP
+  const xpText = `${xp} XP`;
+  ctx.font = `700 24px ${ui}`;
+  const xpW = ctx.measureText(xpText).width + 40;
+  ctx.fillStyle = ink;
+  shareRoundRect(ctx, 72, 346, xpW, 44, 10);
+  ctx.fill();
+  ctx.fillStyle = paper2;
+  ctx.textAlign = 'center';
+  ctx.fillText(xpText, 72 + xpW / 2, 375);
+  ctx.textAlign = 'left';
 
   // Progreso de celadas
-  ctx.fillStyle = '#91a0b8';
-  ctx.font = `700 16px ${ui}`;
+  ctx.fillStyle = muted;
+  ctx.font = `800 16px ${ui}`;
   ctx.fillText('CELADAS DOMINADAS', 74, 438);
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#e9edf5';
-  ctx.font = `600 17px ${ui}`;
+  ctx.fillStyle = ink;
+  ctx.font = `700 17px ${ui}`;
   ctx.fillText(`${dom} / ${TRAPS.length}`, 636, 438);
   ctx.textAlign = 'left';
   shareRoundRect(ctx, 74, 452, 562, 16, 8);
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillStyle = '#e3d9c7';
   ctx.fill();
   const domW = Math.max(0, Math.min(1, dom / TRAPS.length)) * 562;
   if (domW > 4) {
     shareRoundRect(ctx, 74, 452, domW, 16, 8);
-    const goldGrad = ctx.createLinearGradient(74, 0, 636, 0);
-    goldGrad.addColorStop(0, '#c9974b');
-    goldGrad.addColorStop(1, '#f4d28e');
-    ctx.fillStyle = goldGrad;
+    const barGrad = ctx.createLinearGradient(74, 0, 636, 0);
+    barGrad.addColorStop(0, forest);
+    barGrad.addColorStop(1, '#2f7d63');
+    ctx.fillStyle = barGrad;
     ctx.fill();
   }
-  ctx.fillStyle = '#91a0b8';
-  ctx.font = `500 18px ${ui}`;
+  ctx.fillStyle = muted;
+  ctx.font = `600 18px ${ui}`;
   ctx.fillText(`Variantes de apertura completadas: ${od} / ${totalVariations}`, 74, 506);
-  ctx.fillStyle = '#6d7b91';
+  ctx.fillStyle = '#8b8171';
   ctx.font = `500 17px ${ui}`;
   ctx.fillText('Entrena gratis, sin cuentas y también sin conexión.', 74, 540);
 
-  // Tarjetas de estadísticas
+  // Tarjetas de estadísticas con sombra de imprenta
   const cards = [
     [`${dom} / ${TRAPS.length}`, 'Celadas dominadas'],
     [`${od} / ${totalVariations}`, 'Variantes de apertura'],
@@ -3402,35 +3433,38 @@ function drawShareCard(canvas) {
     const y = 190 + i * 126;
     const w = 412;
     const h = 108;
-    ctx.fillStyle = 'rgba(255,255,255,0.04)';
-    shareRoundRect(ctx, x, y, w, h, 20);
+    ctx.fillStyle = ink;
+    shareRoundRect(ctx, x + 6, y + 6, w, h, 16);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
-    ctx.lineWidth = 1.5;
+    ctx.fillStyle = paper2;
+    shareRoundRect(ctx, x, y, w, h, 16);
+    ctx.fill();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 2;
     ctx.stroke();
-    ctx.fillStyle = '#f4d28e';
+    ctx.fillStyle = ink;
     ctx.font = `700 46px ${sans}`;
     ctx.textAlign = 'right';
     ctx.fillText(value, x + w - 28, y + 62);
-    ctx.fillStyle = '#91a0b8';
-    ctx.font = `600 18px ${ui}`;
+    ctx.fillStyle = muted;
+    ctx.font = `700 17px ${ui}`;
     ctx.fillText(label, x + w - 28, y + 90);
     ctx.textAlign = 'left';
   });
 
   // Pie
-  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(27,24,19,0.28)';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(72, 566);
   ctx.lineTo(1128, 566);
   ctx.stroke();
-  ctx.fillStyle = '#91a0b8';
-  ctx.font = `600 18px ${ui}`;
+  ctx.fillStyle = ink;
+  ctx.font = `700 18px ${ui}`;
   ctx.fillText(shareUrl(), 72, 596);
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#6d7b91';
-  ctx.font = `500 17px ${ui}`;
+  ctx.fillStyle = '#8b8171';
+  ctx.font = `600 17px ${ui}`;
   ctx.fillText('Datos de Lichess · Hecho con ♞', 1128, 596);
   ctx.textAlign = 'left';
 }
